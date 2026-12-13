@@ -1,0 +1,1148 @@
+package com.purpleglass.music.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.purpleglass.music.PurpleGlassApp
+import com.purpleglass.music.audio.AudioEffectsManager
+import com.purpleglass.music.audio.AudioOutputManager
+import com.purpleglass.music.data.MusicRepository
+import com.purpleglass.music.model.RepeatMode
+import com.purpleglass.music.model.SleepTimerOption
+import com.purpleglass.music.model.Song
+import com.purpleglass.music.widget.NxtTrackWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.random.Random
+
+class PlayerController(
+    private val context: Context,
+    private val repository: MusicRepository,
+    private val audioEffectsManager: AudioEffectsManager,
+    private val audioOutputManager: AudioOutputManager
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var activePlayer: ExoPlayer? = null
+    private var standbyPlayer: ExoPlayer? = null
+    private var mediaSessionRef: MediaSession? = null
+    private var serviceRef: MusicPlaybackService? = null
+    private var mediaControllerStarted = false
+
+    private val _queue = MutableStateFlow<List<Song>>(emptyList())
+    val queue: StateFlow<List<Song>> = _queue.asStateFlow()
+
+    private val _currentIndex = MutableStateFlow(-1)
+    val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
+
+    private val _currentSong = MutableStateFlow<Song?>(null)
+    val currentSong: StateFlow<Song?> = _currentSong.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _isBuffering = MutableStateFlow(false)
+    val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()
+
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _durationMs = MutableStateFlow(0L)
+    val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
+
+    private val _shuffleEnabled = MutableStateFlow(false)
+    val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
+
+    private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
+    val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
+
+    private val _sleepTimerOption = MutableStateFlow<SleepTimerOption?>(null)
+    val sleepTimerOption: StateFlow<SleepTimerOption?> = _sleepTimerOption.asStateFlow()
+
+    private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
+    val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
+
+    private val _errorMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val errorMessages: SharedFlow<String> = _errorMessages.asSharedFlow()
+
+    private val _shutdownEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val shutdownEvent: SharedFlow<Unit> = _shutdownEvent.asSharedFlow()
+
+    private var pendingPlayJob: Job? = null
+    private var preloadJob: Job? = null
+    private var positionTickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var crossfadeJob: Job? = null
+    private var serviceControllerFuture: ListenableFuture<MediaController>? = null
+    private var serviceMediaController: MediaController? = null
+    private var isCrossfading = false
+    private var isUpdatingTimelineProgrammatically = false
+    private var crossfadeTriggeredForIndex = -1
+    private var pendingAutoPlayAfterAttach = false
+    private var pendingResumePositionMs = 0L
+    private var seekLockUntilMs = 0L
+    private var lastPersistTickMs = 0L
+    private var lastStatTickMs = 0L
+    private var pendingStatMs = 0L
+    private var recoveryJob: Job? = null
+    private var recoverySongId: String? = null
+    private var recoveryAttempts = 0
+    private var lastResolvedExt: String? = null
+    private var lastUsedPreferM4a = true
+
+    init {
+        val saved = repository.prefs.loadPlaybackSnapshot()
+        if (saved != null && saved.queue.isNotEmpty() && !repository.prefs.incognitoMode.value) {
+            val cleanQueue = saved.queue.filterNot { it.isBlacklisted }
+            if (cleanQueue.isNotEmpty()) {
+                val safeIdx = saved.currentIndex.coerceIn(0, cleanQueue.lastIndex)
+                _queue.value = cleanQueue
+                _currentIndex.value = safeIdx
+                _currentSong.value = cleanQueue[safeIdx]
+                _positionMs.value = saved.positionMs
+                _durationMs.value = saved.durationMs.coerceAtLeast(cleanQueue[safeIdx].durationMs)
+                pendingResumePositionMs = saved.positionMs
+                updateWidget()
+            }
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isCrossfading) {
+                _isPlaying.value = isPlaying
+                if (!isPlaying) PurpleGlassApp.instance.beatAnalyzer.resetWhenPaused()
+                updateWidget()
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (isCrossfading) return
+            when (playbackState) {
+                Player.STATE_BUFFERING -> _isBuffering.value = true
+                Player.STATE_READY -> {
+                    _isBuffering.value = false
+                    recoveryAttempts = 0
+                    val dur = activePlayer?.duration ?: 0L
+                    if (dur > 0L) _durationMs.value = dur
+                }
+                Player.STATE_ENDED -> {
+                    _isBuffering.value = false
+                    handleTrackEnded()
+                }
+                Player.STATE_IDLE -> {
+                    _isBuffering.value = false
+                }
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (isCrossfading || isUpdatingTimelineProgrammatically || mediaItem == null) return
+            when (reason) {
+                Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> {
+                    if (_sleepTimerOption.value == SleepTimerOption.END_OF_TRACK) {
+                        triggerSleepTimerShutdown()
+                    } else {
+                        _positionMs.value = 0L
+                    }
+                    return
+                }
+                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> {
+                    if (_sleepTimerOption.value == SleepTimerOption.END_OF_TRACK) {
+                        triggerSleepTimerShutdown()
+                        return
+                    }
+                    val list = _queue.value
+                    val oldIdx = _currentIndex.value
+                    if (_repeatMode.value == RepeatMode.OFF && !_shuffleEnabled.value && oldIdx == list.lastIndex) {
+                        activePlayer?.pause()
+                        continueWithTasteRadio()
+                        return
+                    }
+                }
+            }
+
+            val list = _queue.value
+            if (list.isEmpty()) return
+            val hintedIdx = mediaItem.mediaMetadata.extras?.getInt("queue_index", -1) ?: -1
+            val targetIdx = if (hintedIdx in list.indices && list[hintedIdx].id == mediaItem.mediaId) {
+                hintedIdx
+            } else {
+                list.indexOfFirst { it.id == mediaItem.mediaId }
+            }
+            if (targetIdx !in list.indices) return
+
+            val newSong = list[targetIdx]
+            _currentIndex.value = targetIdx
+            _currentSong.value = newSong
+            _positionMs.value = 0L
+            _durationMs.value = newSong.durationMs
+            crossfadeTriggeredForIndex = -1
+            updateWidget()
+            persistPlaybackState()
+            scope.launch(Dispatchers.IO) {
+                repository.markSongPlayed(newSong)
+            }
+            preloadAdjacentTracks()
+
+            // Keep ExoPlayer timeline populated with Prev and Next windows without interrupting playback
+            val player = activePlayer ?: return
+            if (list.size > 1) {
+                val wIdx = player.currentMediaItemIndex
+                val count = player.mediaItemCount
+                if (wIdx >= count - 1) {
+                    val nextIdx = computeNextIndexFrom(targetIdx, forceWrap = true) ?: ((targetIdx + 1) % list.size)
+                    player.addMediaItem(buildMediaItem(list[nextIdx], null, nextIdx))
+                    if (player.mediaItemCount > 5) {
+                        player.removeMediaItem(0)
+                    }
+                } else if (wIdx == 0) {
+                    val prevIdx = if (targetIdx > 0) targetIdx - 1 else list.lastIndex
+                    player.addMediaItem(0, buildMediaItem(list[prevIdx], null, prevIdx))
+                    if (player.mediaItemCount > 5) {
+                        player.removeMediaItem(player.mediaItemCount - 1)
+                    }
+                }
+            }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (!isCrossfading && audioSessionId > 0) {
+                audioEffectsManager.attachToSession(audioSessionId)
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            cancelActiveCrossfade()
+            val failingSong = _currentSong.value
+            val player = activePlayer
+            if (failingSong == null || player == null) {
+                _isBuffering.value = false
+                _errorMessages.tryEmit("Playback issue: ${error.localizedMessage ?: "Stream unavailable"}")
+                return
+            }
+
+            if (recoverySongId != failingSong.id) {
+                recoverySongId = failingSong.id
+                recoveryAttempts = 0
+            }
+            if (recoveryAttempts >= 2) {
+                _isBuffering.value = false
+                _isPlaying.value = false
+                _errorMessages.tryEmit("Unable to play \"${failingSong.title}\": ${error.errorCodeName}")
+                return
+            }
+
+            val attempt = ++recoveryAttempts
+            val resumePos = player.currentPosition.coerceAtLeast(_positionMs.value).coerceAtLeast(0L)
+            val prevExt = lastResolvedExt
+            val nextPreferM4a = !lastUsedPreferM4a
+            _isBuffering.value = true
+
+            recoveryJob?.cancel()
+            recoveryJob = scope.launch {
+                val recovered = withContext(Dispatchers.IO) {
+                    repository.invalidatePlaybackCache(failingSong)
+                    repository.resolvePlaybackSource(
+                        song = failingSong,
+                        forceRefresh = true,
+                        preferM4a = if (attempt == 1) nextPreferM4a else true,
+                        tryAlternateVideo = (attempt >= 2),
+                        avoidExtension = if (attempt == 1) prevExt else null
+                    )
+                }
+
+                if (recovered == null) {
+                    _isBuffering.value = false
+                    _isPlaying.value = false
+                    _errorMessages.tryEmit("Unable to stream \"${failingSong.title}\"")
+                    return@launch
+                }
+
+                lastResolvedExt = recovered.extension
+                lastUsedPreferM4a = recovered.extension.equals("m4a", ignoreCase = true)
+                val updatedSong = recovered.song
+                _currentSong.value = updatedSong
+                _queue.value = _queue.value.map { if (it.id == updatedSong.id) updatedSong else it }
+                updateWidget()
+
+                val p = activePlayer ?: return@launch
+                val curIdx = _currentIndex.value
+                val (windowItems, startWindowIdx) = buildWindowForIndex(curIdx, updatedSong, recovered.sourceUrlOrPath)
+                isUpdatingTimelineProgrammatically = true
+                try {
+                    p.setMediaItems(
+                        windowItems,
+                        startWindowIdx,
+                        if (resumePos > 1_500L) resumePos else 0L
+                    )
+                } finally {
+                    isUpdatingTimelineProgrammatically = false
+                }
+                p.prepare()
+                if (resumePos > 1_500L) {
+                    seekLockUntilMs = System.currentTimeMillis() + 800L
+                    _positionMs.value = resumePos
+                }
+                p.play()
+            }
+        }
+    }
+
+    fun ensureServiceStarted() {
+        val intent = Intent(context, MusicPlaybackService::class.java)
+        if (serviceRef == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { context.startForegroundService(intent) }
+                    .onFailure { context.startService(intent) }
+            } else {
+                context.startService(intent)
+            }
+        }
+        if (!mediaControllerStarted) {
+            mediaControllerStarted = true
+            val token = SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
+            val future = MediaController.Builder(context, token).buildAsync()
+            serviceControllerFuture = future
+            future.addListener({
+                runCatching {
+                    serviceMediaController = future.get()
+                }.onFailure {
+                    mediaControllerStarted = false
+                }
+            }, ContextCompat.getMainExecutor(context))
+        }
+    }
+
+    fun findSongById(songId: String?): Song? {
+        if (songId.isNullOrBlank()) return null
+        return _currentSong.value?.takeIf { it.id == songId }
+            ?: _queue.value.firstOrNull { it.id == songId }
+    }
+
+    fun attachServicePlayers(
+        service: MusicPlaybackService,
+        primary: ExoPlayer,
+        secondary: ExoPlayer,
+        session: MediaSession?
+    ) {
+        serviceRef = service
+        activePlayer = primary
+        standbyPlayer = secondary
+        mediaSessionRef = session
+        primary.addListener(playerListener)
+        audioEffectsManager.attachToSession(primary.audioSessionId)
+        audioOutputManager.setRoutingListener { deviceInfo ->
+            activePlayer?.setPreferredAudioDevice(deviceInfo)
+            standbyPlayer?.setPreferredAudioDevice(deviceInfo)
+        }
+        startPositionTicker()
+        if (pendingAutoPlayAfterAttach && _currentSong.value != null) {
+            pendingAutoPlayAfterAttach = false
+            playCurrentIndexInternal()
+        }
+    }
+
+    fun detachServicePlayer() {
+        flushPendingListeningMs()
+        persistPlaybackState()
+        crossfadeJob?.cancel()
+        preloadJob?.cancel()
+        activePlayer?.removeListener(playerListener)
+        activePlayer = null
+        standbyPlayer = null
+        mediaSessionRef = null
+        serviceRef = null
+        serviceMediaController = null
+        serviceControllerFuture = null
+        mediaControllerStarted = false
+        positionTickerJob?.cancel()
+    }
+
+    fun playSong(song: Song, contextQueue: List<Song>? = null) {
+        scope.launch {
+            if (withContext(Dispatchers.IO) { repository.isSongBlacklisted(song.id) }) {
+                _errorMessages.tryEmit("\"${song.title}\" is blacklisted")
+                return@launch
+            }
+            val filteredContext = contextQueue
+                ?.filterNot { it.isBlacklisted }
+                .orEmpty()
+            val list = if (filteredContext.isNotEmpty()) {
+                if (filteredContext.any { it.id == song.id }) filteredContext else listOf(song) + filteredContext
+            } else {
+                listOf(song)
+            }
+            val idx = list.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+            playQueue(list, idx)
+        }
+    }
+
+    fun playQueue(songs: List<Song>, startIndex: Int = 0) {
+        val cleanSongs = songs.filterNot { it.isBlacklisted }
+        if (cleanSongs.isEmpty()) return
+        cancelActiveCrossfade()
+        ensureServiceStarted()
+        val safeIdx = startIndex.coerceIn(0, cleanSongs.lastIndex)
+        _queue.value = cleanSongs
+        _currentIndex.value = safeIdx
+        _currentSong.value = cleanSongs[safeIdx]
+        _positionMs.value = 0L
+        pendingResumePositionMs = 0L
+        _durationMs.value = cleanSongs[safeIdx].durationMs
+        crossfadeTriggeredForIndex = -1
+        updateWidget()
+        persistPlaybackState()
+
+        if (activePlayer == null) {
+            pendingAutoPlayAfterAttach = true
+        } else {
+            playCurrentIndexInternal()
+        }
+    }
+
+    fun addToQueue(song: Song) {
+        if (song.isBlacklisted) return
+        val current = _queue.value.toMutableList()
+        if (current.isEmpty()) {
+            playSong(song)
+            return
+        }
+        current.add(song)
+        _queue.value = current
+        val player = activePlayer
+        if (player != null && current.size == 2 && player.mediaItemCount == 1) {
+            player.addMediaItem(buildMediaItem(song, null, 1))
+        }
+        preloadAdjacentTracks()
+    }
+
+    fun playNext(song: Song) {
+        if (song.isBlacklisted) return
+        val current = _queue.value.toMutableList()
+        if (current.isEmpty()) {
+            playSong(song)
+            return
+        }
+        val insertAt = (_currentIndex.value + 1).coerceIn(0, current.size)
+        current.add(insertAt, song)
+        _queue.value = current
+        val player = activePlayer
+        if (player != null && player.mediaItemCount > 0) {
+            val wIdx = player.currentMediaItemIndex
+            val item = buildMediaItem(song, null, insertAt)
+            if (wIdx + 1 < player.mediaItemCount) {
+                player.replaceMediaItem(wIdx + 1, item)
+            } else {
+                player.addMediaItem(item)
+            }
+        }
+        preloadAdjacentTracks()
+    }
+
+    fun playFromQueueIndex(index: Int) {
+        val list = _queue.value
+        if (index !in list.indices) return
+        cancelActiveCrossfade()
+        _currentIndex.value = index
+        _currentSong.value = list[index]
+        _positionMs.value = 0L
+        pendingResumePositionMs = 0L
+        _durationMs.value = list[index].durationMs
+        crossfadeTriggeredForIndex = -1
+        playCurrentIndexInternal()
+    }
+
+    fun removeFromQueue(index: Int) {
+        val list = _queue.value.toMutableList()
+        if (index !in list.indices) return
+        val curIdx = _currentIndex.value
+        if (index == curIdx) return
+        list.removeAt(index)
+        _queue.value = list
+        if (index < curIdx) {
+            _currentIndex.value = curIdx - 1
+        }
+    }
+
+    fun removeSongByIdFromQueue(songId: String) {
+        val list = _queue.value.toMutableList()
+        val curSongId = _currentSong.value?.id
+        val newList = list.filterNot { it.id == songId }
+        _queue.value = newList
+        val newCurIdx = newList.indexOfFirst { it.id == curSongId }
+        if (newCurIdx >= 0) {
+            _currentIndex.value = newCurIdx
+        } else if (curSongId == songId) {
+            if (newList.isNotEmpty()) {
+                playQueue(newList, 0)
+            } else {
+                activePlayer?.stop()
+                _currentIndex.value = -1
+                _currentSong.value = null
+                _isPlaying.value = false
+                updateWidget()
+            }
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val list = _queue.value.toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
+        val item = list.removeAt(fromIndex)
+        list.add(toIndex, item)
+        val curIdx = _currentIndex.value
+        val newCurIdx = when {
+            curIdx == fromIndex -> toIndex
+            fromIndex < curIdx && toIndex >= curIdx -> curIdx - 1
+            fromIndex > curIdx && toIndex <= curIdx -> curIdx + 1
+            else -> curIdx
+        }
+        _queue.value = list
+        _currentIndex.value = newCurIdx
+        preloadAdjacentTracks()
+    }
+
+    fun togglePlayPause() {
+        val player = activePlayer
+        if (player == null) {
+            if (_currentSong.value != null) {
+                pendingAutoPlayAfterAttach = true
+                ensureServiceStarted()
+            }
+            return
+        }
+        if (player.isPlaying) {
+            flushPendingListeningMs()
+            player.pause()
+            persistPlaybackState()
+        } else {
+            ensureServiceStarted()
+            if (player.playbackState == Player.STATE_IDLE && _currentSong.value != null) {
+                playCurrentIndexInternal()
+            } else {
+                player.play()
+            }
+        }
+        updateWidget()
+    }
+
+    fun seekTo(positionMs: Long) {
+        val player = activePlayer
+        val dur = (player?.duration?.takeIf { it > 1_000L } ?: _durationMs.value)
+        val maxPos = if (dur > 1_000L) dur - 600L else positionMs
+        val clamped = positionMs.coerceIn(0L, maxPos.coerceAtLeast(0L))
+        seekLockUntilMs = System.currentTimeMillis() + 700L
+        _positionMs.value = clamped
+        if (player == null || player.playbackState == Player.STATE_IDLE) {
+            pendingResumePositionMs = clamped
+        } else {
+            player.seekTo(clamped)
+        }
+        persistPlaybackState()
+    }
+
+    fun persistPlaybackState() {
+        if (repository.prefs.incognitoMode.value) return
+        val q = _queue.value
+        val idx = _currentIndex.value
+        if (q.isNotEmpty() && idx in q.indices) {
+            repository.prefs.savePlaybackSnapshot(
+                queue = q,
+                currentIndex = idx,
+                positionMs = _positionMs.value,
+                durationMs = _durationMs.value
+            )
+        }
+    }
+
+    fun skipToNext() {
+        cancelActiveCrossfade()
+        val list = _queue.value
+        if (list.isEmpty()) return
+        val nextIdx = computeNextIndex(forceWrap = false)
+        if (nextIdx != null) {
+            playFromQueueIndex(nextIdx)
+        } else {
+            // Queue finished — continue automatically from user's taste based on current song
+            continueWithTasteRadio()
+        }
+    }
+
+    fun skipToPrevious() {
+        cancelActiveCrossfade()
+        val player = activePlayer
+        if (player != null && player.currentPosition > 3_000L) {
+            player.seekTo(0L)
+            _positionMs.value = 0L
+            return
+        }
+        val list = _queue.value
+        if (list.isEmpty()) return
+        val prevIdx = if (_currentIndex.value > 0) _currentIndex.value - 1 else list.lastIndex
+        playFromQueueIndex(prevIdx)
+    }
+
+    fun toggleShuffle() {
+        _shuffleEnabled.value = !_shuffleEnabled.value
+    }
+
+    fun cycleRepeatMode() {
+        _repeatMode.value = when (_repeatMode.value) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        activePlayer?.repeatMode = if (_repeatMode.value == RepeatMode.ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+    }
+
+    fun setSleepTimer(option: SleepTimerOption?) {
+        sleepTimerJob?.cancel()
+        _sleepTimerOption.value = option
+        if (option == null) {
+            _sleepTimerRemainingMs.value = null
+            return
+        }
+
+        val duration = option.durationMs
+        if (duration != null) {
+            val totalMs: Long = duration
+            _sleepTimerRemainingMs.value = totalMs
+            sleepTimerJob = scope.launch {
+                var remaining: Long = totalMs
+                while (remaining > 0L && isActive) {
+                    delay(1_000L)
+                    remaining = (remaining - 1_000L).coerceAtLeast(0L)
+                    _sleepTimerRemainingMs.value = remaining
+                }
+                if (isActive) {
+                    triggerSleepTimerShutdown()
+                }
+            }
+        } else {
+            _sleepTimerRemainingMs.value = null
+        }
+    }
+
+    fun syncCurrentSongLikedState(songId: String, liked: Boolean) {
+        _queue.value = _queue.value.map { if (it.id == songId) it.copy(isLiked = liked) else it }
+        _currentSong.value?.let { cur ->
+            if (cur.id == songId) _currentSong.value = cur.copy(isLiked = liked)
+        }
+    }
+
+    fun syncCurrentSongDownloadState(songId: String, localPath: String?) {
+        _queue.value = _queue.value.map { if (it.id == songId) it.copy(localPath = localPath) else it }
+        _currentSong.value?.let { cur ->
+            if (cur.id == songId) _currentSong.value = cur.copy(localPath = localPath)
+        }
+    }
+
+    private fun handleTrackEnded() {
+        if (_sleepTimerOption.value == SleepTimerOption.END_OF_TRACK) {
+            triggerSleepTimerShutdown()
+            return
+        }
+
+        if (_repeatMode.value == RepeatMode.ONE) {
+            activePlayer?.seekTo(0L)
+            activePlayer?.play()
+            return
+        }
+
+        val nextIdx = computeNextIndex(forceWrap = false)
+        if (nextIdx != null) {
+            playFromQueueIndex(nextIdx)
+        } else {
+            if (_sleepTimerOption.value == SleepTimerOption.END_OF_PLAYLIST) {
+                triggerSleepTimerShutdown()
+            } else {
+                // Auto-play next track according to user's taste based on current song
+                continueWithTasteRadio()
+            }
+        }
+    }
+
+    private fun continueWithTasteRadio() {
+        val current = _currentSong.value ?: return
+        scope.launch {
+            _isBuffering.value = true
+            val related = withContext(Dispatchers.IO) {
+                repository.getUpNextRadio(current)
+                    .filterNot { candidate ->
+                        candidate.id == current.id || repository.isSongBlacklisted(candidate.id)
+                    }
+            }
+            if (related.isNotEmpty()) {
+                val curList = _queue.value.toMutableList()
+                val existingIds = curList.map { it.id }.toSet()
+                val additions = related.filterNot { it.id in existingIds }
+                if (additions.isNotEmpty()) {
+                    val newStartIdx = curList.size
+                    curList.addAll(additions)
+                    _queue.value = curList
+                    playFromQueueIndex(newStartIdx)
+                    return@launch
+                }
+            }
+            _isBuffering.value = false
+            _isPlaying.value = false
+            activePlayer?.pause()
+            updateWidget()
+        }
+    }
+
+    private fun computeNextIndex(forceWrap: Boolean): Int? {
+        return computeNextIndexFrom(_currentIndex.value, forceWrap)
+    }
+
+    private fun computeNextIndexFrom(cur: Int, forceWrap: Boolean): Int? {
+        val list = _queue.value
+        if (list.isEmpty()) return null
+        if (_shuffleEnabled.value && list.size > 1) {
+            val candidates = list.indices.filter { it != cur }
+            return candidates[Random.nextInt(candidates.size)]
+        }
+        val next = cur + 1
+        return when {
+            next < list.size -> next
+            _repeatMode.value == RepeatMode.ALL || forceWrap -> 0
+            else -> null
+        }
+    }
+
+    private fun buildWindowForIndex(curIdx: Int, curSong: Song, curSourceUrlOrPath: String): Pair<List<MediaItem>, Int> {
+        val list = _queue.value
+        if (list.size <= 1 || curIdx !in list.indices) {
+            return listOf(buildMediaItem(curSong, curSourceUrlOrPath, curIdx.coerceAtLeast(0))) to 0
+        }
+        val prevIdx = if (curIdx > 0) curIdx - 1 else list.lastIndex
+        val nextIdx = computeNextIndexFrom(curIdx, forceWrap = true) ?: ((curIdx + 1) % list.size)
+        val items = listOf(
+            buildMediaItem(list[prevIdx], null, prevIdx),
+            buildMediaItem(curSong, curSourceUrlOrPath, curIdx),
+            buildMediaItem(list[nextIdx], null, nextIdx)
+        )
+        return items to 1
+    }
+
+    private fun playCurrentIndexInternal() {
+        val song = _currentSong.value ?: return
+        pendingPlayJob?.cancel()
+        recoveryJob?.cancel()
+        if (recoverySongId != song.id) {
+            recoverySongId = song.id
+            recoveryAttempts = 0
+        }
+        pendingPlayJob = scope.launch {
+            _isBuffering.value = true
+            val resolved = withContext(Dispatchers.IO) {
+                repository.resolvePlaybackSource(song)
+            }
+
+            if (resolved == null) {
+                _isBuffering.value = false
+                _errorMessages.tryEmit("Unable to stream \"${song.title}\"")
+                return@launch
+            }
+
+            lastResolvedExt = resolved.extension
+            lastUsedPreferM4a = resolved.extension.equals("m4a", ignoreCase = true)
+            val updatedSong = resolved.song
+            val sourceUrlOrPath = resolved.sourceUrlOrPath
+            _currentSong.value = updatedSong
+            _queue.value = _queue.value.map { if (it.id == updatedSong.id) updatedSong else it }
+            updateWidget()
+
+            withContext(Dispatchers.IO) {
+                repository.markSongPlayed(updatedSong)
+            }
+
+            val player = activePlayer ?: return@launch
+            player.volume = 1f
+            player.repeatMode = if (_repeatMode.value == RepeatMode.ONE) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
+            val resumeAt = pendingResumePositionMs
+            pendingResumePositionMs = 0L
+
+            val curIdx = _currentIndex.value
+            val (windowItems, startWindowIdx) = buildWindowForIndex(curIdx, updatedSong, sourceUrlOrPath)
+            isUpdatingTimelineProgrammatically = true
+            try {
+                player.setMediaItems(
+                    windowItems,
+                    startWindowIdx,
+                    if (resumeAt > 1_000L) resumeAt else 0L
+                )
+            } finally {
+                isUpdatingTimelineProgrammatically = false
+            }
+
+            player.prepare()
+            if (resumeAt > 1_000L) {
+                seekLockUntilMs = System.currentTimeMillis() + 800L
+                _positionMs.value = resumeAt
+            }
+            player.play()
+            persistPlaybackState()
+
+            // If queue has only 1 song, pre-populate taste radio tracks so playback never dead-ends
+            if (_queue.value.size == 1) {
+                launch {
+                    val radio = withContext(Dispatchers.IO) {
+                        repository.getUpNextRadio(updatedSong).filterNot {
+                            it.id == updatedSong.id || repository.isSongBlacklisted(it.id)
+                        }
+                    }
+                    if (radio.isNotEmpty() && _queue.value.size == 1) {
+                        val updatedList = _queue.value + radio.take(15)
+                        _queue.value = updatedList
+                        val active = activePlayer
+                        val idx = _currentIndex.value
+                        if (active != null && active.mediaItemCount == 1 && updatedList.size > 1 && idx in updatedList.indices) {
+                            val prevIdx = if (idx > 0) idx - 1 else updatedList.lastIndex
+                            val nextIdx = computeNextIndexFrom(idx, forceWrap = true) ?: ((idx + 1) % updatedList.size)
+                            active.addMediaItem(0, buildMediaItem(updatedList[prevIdx], null, prevIdx))
+                            active.addMediaItem(buildMediaItem(updatedList[nextIdx], null, nextIdx))
+                        }
+                        preloadAdjacentTracks()
+                    }
+                }
+            } else {
+                preloadAdjacentTracks()
+            }
+        }
+    }
+
+    /**
+     * Proactively resolves stream URLs and pre-caches initial audio chunks (~1.5 MB each)
+     * into [PurpleGlassApp.mediaCache] for Previous 2 and Next 2 tracks so skipping forward
+     * or backward starts instantly without buffering delay.
+     */
+    @OptIn(UnstableApi::class)
+    private fun preloadAdjacentTracks() {
+        val list = _queue.value
+        val curIdx = _currentIndex.value
+        if (list.size <= 1 || curIdx !in list.indices) return
+
+        val offsets = listOf(1, -1, 2, -2)
+        val targets = LinkedHashSet<Song>()
+        for (off in offsets) {
+            val raw = curIdx + off
+            val wrapped = when {
+                raw in list.indices -> raw
+                list.size > 1 -> ((raw % list.size) + list.size) % list.size
+                else -> -1
+            }
+            if (wrapped in list.indices && wrapped != curIdx) {
+                targets.add(list[wrapped])
+            }
+        }
+        if (targets.isEmpty()) return
+
+        preloadJob?.cancel()
+        preloadJob = scope.launch(Dispatchers.IO) {
+            // Brief yield so the currently playing track wins first-byte network bandwidth
+            delay(300L)
+            val app = PurpleGlassApp.instance
+            val preloadTargets = targets.toList()
+            // Preload Prev 1 & Next 1 first, then Prev 2 & Next 2 in pairs
+            preloadTargets.chunked(2).forEach { pair ->
+                if (!isActive) return@launch
+                coroutineScope {
+                    pair.map { targetSong ->
+                        async {
+                            if (!isActive) return@async
+                            val resolved = runCatching {
+                                repository.resolvePlaybackSource(targetSong)
+                            }.getOrNull() ?: return@async
+                            val sourceUrlOrPath = resolved.sourceUrlOrPath
+                            if (!isActive || !sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
+                                return@async
+                            }
+                            val dataSpec = DataSpec.Builder()
+                                .setUri(Uri.parse(sourceUrlOrPath))
+                                .setKey(resolved.cacheKey)
+                                .setPosition(0L)
+                                .setLength(1_536_000L)
+                                .build()
+                            val writer = CacheWriter(
+                                app.cacheDataSourceFactory.createDataSourceForDownloading(),
+                                dataSpec,
+                                ByteArray(32 * 1024),
+                                null
+                            )
+                            val job = coroutineContext[Job]
+                            val handle = job?.invokeOnCompletion { writer.cancel() }
+                            try {
+                                runCatching { writer.cache() }
+                            } finally {
+                                handle?.dispose()
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+    }
+
+    private fun startCrossfadeIfReady(nextIndex: Int) {
+        val outgoing = activePlayer ?: return
+        val incoming = standbyPlayer ?: return
+        val nextSong = _queue.value.getOrNull(nextIndex) ?: return
+
+        isCrossfading = true
+        crossfadeJob?.cancel()
+        crossfadeJob = scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                repository.resolvePlaybackSource(nextSong)
+            }
+            if (resolved == null) {
+                isCrossfading = false
+                return@launch
+            }
+
+            val updatedNext = resolved.song
+            val sourceUrlOrPath = resolved.sourceUrlOrPath
+            incoming.volume = 0f
+            val (nextWindowItems, nextStartOffset) = buildWindowForIndex(nextIndex, updatedNext, sourceUrlOrPath)
+            isUpdatingTimelineProgrammatically = true
+            try {
+                incoming.setMediaItems(nextWindowItems, nextStartOffset, 0L)
+            } finally {
+                isUpdatingTimelineProgrammatically = false
+            }
+            incoming.prepare()
+            incoming.play()
+
+            val fadeMs = (repository.prefs.crossfadeSeconds.value.coerceIn(1, 10)) * 1000L
+            val stepMs = 50L
+            val steps = (fadeMs / stepMs).toInt().coerceAtLeast(1)
+
+            for (step in 1..steps) {
+                if (!isActive) break
+                val t = step.toFloat() / steps.toFloat()
+                // Smooth equal-power cosine crossfade curve
+                val inVol = ((1.0 - cos(t * PI)) * 0.5).toFloat().coerceIn(0f, 1f)
+                val outVol = (1f - inVol).coerceIn(0f, 1f)
+                outgoing.volume = outVol
+                incoming.volume = inVol
+                delay(stepMs)
+            }
+
+            incoming.volume = 1f
+            outgoing.pause()
+            outgoing.stop()
+            outgoing.volume = 1f
+
+            outgoing.removeListener(playerListener)
+            incoming.addListener(playerListener)
+            activePlayer = incoming
+            standbyPlayer = outgoing
+            mediaSessionRef?.player = incoming
+            audioEffectsManager.attachToSession(incoming.audioSessionId)
+            val pinnedId = audioOutputManager.selectedDeviceId.value
+            val pinnedInfo = pinnedId?.let { id -> audioOutputManager.outputs.value.firstOrNull { it.id == id }?.deviceInfo }
+            incoming.setPreferredAudioDevice(pinnedInfo)
+
+            _currentIndex.value = nextIndex
+            _currentSong.value = updatedNext
+            _queue.value = _queue.value.map { if (it.id == updatedNext.id) updatedNext else it }
+            _positionMs.value = incoming.currentPosition.coerceAtLeast(0L)
+            if (incoming.duration > 0L) _durationMs.value = incoming.duration
+            _isPlaying.value = true
+            isCrossfading = false
+            crossfadeTriggeredForIndex = -1
+            updateWidget()
+            preloadAdjacentTracks()
+
+            withContext(Dispatchers.IO) {
+                repository.markSongPlayed(updatedNext)
+            }
+        }
+    }
+
+    private fun cancelActiveCrossfade() {
+        if (!isCrossfading) return
+        crossfadeJob?.cancel()
+        standbyPlayer?.pause()
+        standbyPlayer?.stop()
+        standbyPlayer?.volume = 1f
+        activePlayer?.volume = 1f
+        isCrossfading = false
+    }
+
+    private fun buildMediaItem(song: Song, sourceUrlOrPath: String?, queueIndex: Int = -1): MediaItem {
+        val localFile = when {
+            !sourceUrlOrPath.isNullOrBlank() && !sourceUrlOrPath.startsWith("http", ignoreCase = true) ->
+                File(sourceUrlOrPath)
+            !song.localPath.isNullOrBlank() ->
+                File(song.localPath)
+            else -> null
+        }?.takeIf { it.exists() }
+
+        val mediaUri = if (localFile != null) {
+            Uri.fromFile(localFile)
+        } else {
+            // Route every remote stream through MusicPlaybackService's ResolvingDataSource
+            // so format-scoped cache keys and auto-refreshed CDN URLs are always used seamlessly.
+            Uri.parse("nxttrack://song/${song.id}")
+        }
+
+        val extras = Bundle().apply {
+            if (queueIndex >= 0) putInt("queue_index", queueIndex)
+        }
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setAlbumTitle(song.album)
+            .setArtworkUri(song.thumbnailUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .setExtras(extras)
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(song.id)
+            .setUri(mediaUri)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun triggerSleepTimerShutdown() {
+        sleepTimerJob?.cancel()
+        _sleepTimerOption.value = null
+        _sleepTimerRemainingMs.value = null
+
+        cancelActiveCrossfade()
+        activePlayer?.pause()
+        activePlayer?.stop()
+        _isPlaying.value = false
+        updateWidget()
+
+        serviceRef?.stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE)
+        serviceRef?.stopSelf()
+        _shutdownEvent.tryEmit(Unit)
+    }
+
+    private fun startPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = scope.launch {
+            while (isActive) {
+                val p = activePlayer
+                if (p != null) {
+                    val pos = p.currentPosition.coerceAtLeast(0L)
+                    val dur = p.duration
+                    if (System.currentTimeMillis() >= seekLockUntilMs) {
+                        _positionMs.value = pos
+                    }
+                    if (dur > 0L) _durationMs.value = dur
+
+                    val now = System.currentTimeMillis()
+                    if (p.isPlaying && !isCrossfading) {
+                        if (lastStatTickMs > 0L) {
+                            val delta = (now - lastStatTickMs).coerceIn(0L, 1_000L)
+                            pendingStatMs += delta
+                        }
+                        lastStatTickMs = now
+                        if (pendingStatMs >= 3_000L) {
+                            flushPendingListeningMs()
+                        }
+                    } else {
+                        lastStatTickMs = 0L
+                        if (pendingStatMs >= 1_000L) {
+                            flushPendingListeningMs()
+                        }
+                    }
+
+                    if (p.isPlaying && now - lastPersistTickMs >= 2_000L) {
+                        lastPersistTickMs = now
+                        persistPlaybackState()
+                    }
+
+                    // Dynamic 1s..10s crossfade trigger
+                    val fadeMs = (repository.prefs.crossfadeSeconds.value.coerceIn(1, 10)) * 1000L
+                    if (
+                        repository.prefs.crossfadeEnabled.value &&
+                        !isCrossfading &&
+                        p.isPlaying &&
+                        dur > fadeMs + 4_000L &&
+                        pos >= dur - (fadeMs + 150L) &&
+                        _sleepTimerOption.value != SleepTimerOption.END_OF_TRACK &&
+                        _repeatMode.value != RepeatMode.ONE &&
+                        crossfadeTriggeredForIndex != _currentIndex.value
+                    ) {
+                        val nextIdx = computeNextIndex(forceWrap = false)
+                        if (nextIdx != null) {
+                            crossfadeTriggeredForIndex = _currentIndex.value
+                            startCrossfadeIfReady(nextIdx)
+                        }
+                    }
+                }
+                delay(300L)
+            }
+        }
+    }
+
+    private fun flushPendingListeningMs() {
+        val chunk = pendingStatMs
+        pendingStatMs = 0L
+        lastStatTickMs = if (activePlayer?.isPlaying == true) System.currentTimeMillis() else 0L
+        if (chunk > 0L) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { repository.recordListeningDuration(chunk) }
+            }
+        }
+    }
+
+    private fun updateWidget() {
+        val s = _currentSong.value
+        NxtTrackWidgetProvider.updateAllWidgets(
+            context = context,
+            title = s?.title ?: "NXT Track",
+            artist = s?.artist ?: "Tap to start listening",
+            isPlaying = _isPlaying.value
+        )
+    }
+}

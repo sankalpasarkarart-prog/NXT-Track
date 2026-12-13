@@ -1,0 +1,2 @@
+-keep class com.purpleglass.music.** { *; }
+-dontwarn org.schabi.newpipe.**

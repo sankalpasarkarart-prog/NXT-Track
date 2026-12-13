@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Chrome-style Incognito Fedora Hat + Brim + Twin Round Glasses -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M21,11.5 L3,11.5 C2.45,11.5 2,11.05 2,10.5 C2,9.95 2.45,9.5 3,9.5 L5.6,9.5 L7.45,4.2 C7.72,3.45 8.48,3.0 9.26,3.18 L12,3.82 L14.74,3.18 C15.52,3.0 16.28,3.45 16.55,4.2 L18.4,9.5 L21,9.5 C21.55,9.5 22,9.95 22,10.5 C22,11.05 21.55,11.5 21,11.5 Z" />
+    <!-- Left lens -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M7.5,16.5 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- Right lens -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M16.5,16.5 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- Glasses bridge -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M10.2,16.2 C11.1,15.3 12.9,15.3 13.8,16.2"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+</vector>

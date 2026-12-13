@@ -1,0 +1,30 @@
+# Gradle & Android Studio / IntelliJ build outputs
+.gradle/
+build/
+*/build/
+captures/
+.navigation/
+output.json
+local.properties
+*.iml
+.idea/
+.cxx/
+.externalNativeBuild/
+
+# Signing keys & secrets (NEVER commit keystores or tokens)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.env
+keystore.properties
+
+# Packaged binaries (distribute compiled APKs via GitHub Releases instead)
+*.apk
+*.aab
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

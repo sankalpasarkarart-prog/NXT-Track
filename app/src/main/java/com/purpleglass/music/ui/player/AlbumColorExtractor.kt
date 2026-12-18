@@ -2,14 +2,19 @@ package com.purpleglass.music.ui.player
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
 
@@ -26,6 +31,58 @@ data class AlbumArtPalette(
  */
 object AlbumColorExtractor {
     private val cache = LruCache<String, AlbumArtPalette>(40)
+    private val blurredBitmapCache = LruCache<String, ImageBitmap>(24)
+
+    fun getCachedBlurredBackdrop(imageUrl: String?): ImageBitmap? {
+        if (imageUrl.isNullOrBlank()) return null
+        return blurredBitmapCache.get(imageUrl)
+    }
+
+    suspend fun getOrCreateBlurredBackdrop(
+        context: Context,
+        imageUrl: String?
+    ): ImageBitmap? {
+        if (imageUrl.isNullOrBlank()) return null
+        blurredBitmapCache.get(imageUrl)?.let { return it }
+
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(context.cacheDir, "blurred_art").apply { if (!exists()) mkdirs() }
+                val keyHash = imageUrl.hashCode().toUInt().toString(16)
+                val diskFile = File(dir, "blur_$keyHash.jpg")
+                if (diskFile.exists() && diskFile.length() > 500L) {
+                    BitmapFactory.decodeFile(diskFile.absolutePath)?.let { bmp ->
+                        return@runCatching bmp.asImageBitmap()
+                    }
+                }
+
+                val request = ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .size(128)
+                    .allowHardware(false)
+                    .build()
+                val result = Coil.imageLoader(context).execute(request) as? SuccessResult
+                val drawable = result?.drawable ?: return@runCatching null
+                val raw = bitmapFromDrawable(drawable, maxDim = 128) ?: return@runCatching null
+                val scaled = if (raw.width != 128 || raw.height != 128) {
+                    Bitmap.createScaledBitmap(raw, 128, 128, true)
+                } else {
+                    raw.copy(Bitmap.Config.ARGB_8888, true)
+                }
+                val blurred = fastStackBlur(scaled, radius = 22)
+                runCatching {
+                    FileOutputStream(diskFile).use { out ->
+                        blurred.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                    }
+                }
+                blurred.asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            blurredBitmapCache.put(imageUrl, loaded)
+        }
+        return loaded
+    }
 
     suspend fun extractPalette(
         context: Context,
@@ -72,17 +129,82 @@ object AlbumColorExtractor {
         )
     }
 
-    private fun bitmapFromDrawable(drawable: android.graphics.drawable.Drawable): Bitmap? {
+    private fun bitmapFromDrawable(drawable: android.graphics.drawable.Drawable, maxDim: Int = 64): Bitmap? {
         if (drawable is android.graphics.drawable.BitmapDrawable && drawable.bitmap != null) {
             return drawable.bitmap
         }
-        val w = drawable.intrinsicWidth.coerceIn(16, 64)
-        val h = drawable.intrinsicHeight.coerceIn(16, 64)
+        val w = drawable.intrinsicWidth.coerceIn(16, maxDim)
+        val h = drawable.intrinsicHeight.coerceIn(16, maxDim)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
         drawable.setBounds(0, 0, w, h)
         drawable.draw(canvas)
         return bmp
+    }
+
+    /**
+     * Fast 3-pass separable box blur on a small 128x128 bitmap (approximates silky Gaussian blur
+     * in ~2ms off the UI thread so the expanded player renders pre-blurred textures at 120fps).
+     */
+    private fun fastStackBlur(src: Bitmap, radius: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pix = IntArray(w * h)
+        src.getPixels(pix, 0, w, 0, 0, w, h)
+        val tmp = IntArray(w * h)
+        val r = radius.coerceIn(2, 32)
+        val div = r * 2 + 1
+
+        repeat(3) {
+            // Horizontal pass
+            for (y in 0 until h) {
+                val rowOff = y * w
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (i in -r..r) {
+                    val c = pix[rowOff + i.coerceIn(0, w - 1)]
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (x in 0 until w) {
+                    tmp[rowOff + x] = (0xFF shl 24) or ((sumR / div) shl 16) or ((sumG / div) shl 8) or (sumB / div)
+                    val addX = (x + r + 1).coerceAtMost(w - 1)
+                    val remX = (x - r).coerceAtLeast(0)
+                    val cAdd = pix[rowOff + addX]
+                    val cRem = pix[rowOff + remX]
+                    sumR += ((cAdd ushr 16) and 0xFF) - ((cRem ushr 16) and 0xFF)
+                    sumG += ((cAdd ushr 8) and 0xFF) - ((cRem ushr 8) and 0xFF)
+                    sumB += (cAdd and 0xFF) - (cRem and 0xFF)
+                }
+            }
+            // Vertical pass
+            for (x in 0 until w) {
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (i in -r..r) {
+                    val c = tmp[i.coerceIn(0, h - 1) * w + x]
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (y in 0 until h) {
+                    pix[y * w + x] = (0xFF shl 24) or ((sumR / div) shl 16) or ((sumG / div) shl 8) or (sumB / div)
+                    val addY = (y + r + 1).coerceAtMost(h - 1)
+                    val remY = (y - r).coerceAtLeast(0)
+                    val cAdd = tmp[addY * w + x]
+                    val cRem = tmp[remY * w + x]
+                    sumR += ((cAdd ushr 16) and 0xFF) - ((cRem ushr 16) and 0xFF)
+                    sumG += ((cAdd ushr 8) and 0xFF) - ((cRem ushr 8) and 0xFF)
+                    sumB += (cAdd and 0xFF) - (cRem and 0xFF)
+                }
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pix, 0, w, 0, 0, w, h)
+        return out
     }
 
     private fun quantizeBitmap(

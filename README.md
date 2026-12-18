@@ -67,8 +67,8 @@ Read [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for more detail
 ## How Users Can Download & Install NXT Track
 
 1. Go to the **[Releases](https://github.com/sankalpasarkarart-prog/NXT-Track/releases)** tab on the right side of this GitHub repository.
-2. Under the latest release (**v18.0.0**), expand **Assets** and download **`NXTTrack.apk`**.
-3. *(Optional Security Check)* Verify the APK SHA-256 checksum matches the release notes (`NXTTrack.apk` v18.0.0 SHA-256: `A916A6E9D35AE1B0F89E59A80413D7C2EBF56AB1BFED4A6F2EB00ADED488814E`).
+2. Under the latest release (**v19.0.0**), expand **Assets** and download **`NXTTrack.apk`**.
+3. *(Optional Security Check)* Verify the APK SHA-256 checksum matches the release notes (`NXTTrack.apk` v19.0.0 SHA-256: `AB9070AF45E5665C45D420182039F3D9583EB579EBE3EE84BFC59F979A5E7A0A`).
 4. Open the downloaded `NXTTrack.apk` on your Android 8.0+ phone and enable **"Install unknown apps"** for your browser/files app if prompted.
 5. Tap **Install**. *(If Google Play Protect asks because the APK is self-signed and distributed outside the Play Store, choose **More details -> Install anyway**, or build directly from source below.)*
 

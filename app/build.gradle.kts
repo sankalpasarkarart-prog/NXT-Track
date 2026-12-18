@@ -12,8 +12,8 @@ android {
         applicationId = "com.purpleglass.music"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "19.0.0-beta"
+        versionCode = 20
+        versionName = "19.0.0"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -115,7 +115,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -131,6 +130,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -145,6 +145,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -181,9 +182,8 @@ import com.purpleglass.music.ui.theme.SfProFontFamily
 import com.purpleglass.music.ui.theme.expressiveTouchReactive
 import com.purpleglass.music.ui.theme.frostedGlassSurface
 import com.purpleglass.music.util.Haptics
-import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.haze
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -253,19 +253,13 @@ fun MiniPlayerBar(
                     translationX = dragX.value
                     rotationZ = (dragX.value / maxSwipePx) * 2.2f
                 }
-                .shadow(
-                    elevation = if (palette.isDark) 8.dp else 4.dp,
-                    shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.25f),
-                    spotColor = Color.Black.copy(alpha = 0.25f)
-                )
                 .frostedGlassSurface(
                     shape = shape,
                     hazeState = hazeState,
-                    blurRadius = 32.dp,
-                    darkAlpha = 0.60f,
-                    lightAlpha = 0.68f,
-                    fallbackColor = if (palette.isDark) palette.surfaceHigh.copy(alpha = 0.92f) else palette.surfaceLowest.copy(alpha = 0.92f)
+                    blurRadius = 24.dp,
+                    darkAlpha = 0.68f,
+                    lightAlpha = 0.78f,
+                    fallbackColor = if (palette.isDark) palette.surfaceHigh.copy(alpha = 0.92f) else palette.surfaceLowest.copy(alpha = 0.94f)
                 )
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
@@ -640,6 +634,33 @@ fun PixelWaveSeekBar(
     }
 }
 
+private data class MorphRectClipShape(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val cornerPx: Float
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val r = right.coerceAtLeast(left + 1f)
+        val b = bottom.coerceAtLeast(top + 1f)
+        val c = cornerPx.coerceIn(0f, minOf(r - left, b - top) * 0.5f)
+        return Outline.Rounded(
+            RoundRect(
+                left = left,
+                top = top,
+                right = r,
+                bottom = b,
+                cornerRadius = CornerRadius(c, c)
+            )
+        )
+    }
+}
+
 @Composable
 fun ExpandedMusicPlayerOverlay(
     visible: Boolean,
@@ -719,24 +740,19 @@ fun ExpandedMusicPlayerOverlay(
 
     LaunchedEffect(visible, song != null) {
         if (visible && song != null) {
-            if (measuredUnscaledArtRect == null) {
-                withTimeoutOrNull(40L) {
-                    snapshotFlow { measuredUnscaledArtRect }.first { it != null }
-                }
-            }
             morphProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(
-                    durationMillis = 420,
-                    easing = CubicBezierEasing(0.20f, 0.90f, 0.26f, 1.0f)
+                    durationMillis = 360,
+                    easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
                 )
             )
         } else {
             morphProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(
-                    durationMillis = 360,
-                    easing = CubicBezierEasing(0.20f, 0.88f, 0.30f, 1.0f)
+                    durationMillis = 310,
+                    easing = CubicBezierEasing(0.22f, 0.90f, 0.34f, 1.0f)
                 )
             )
         }
@@ -775,7 +791,10 @@ fun ExpandedMusicPlayerOverlay(
             if (rootC != null && artC != null && rootC.isAttached && artC.isAttached) {
                 runCatching {
                     val box = rootC.localBoundingBoxOf(artC, clipBounds = false)
-                    if (box.width > 12f && box.height > 12f) {
+                    val prev = measuredUnscaledArtRect
+                    if (box.width > 12f && box.height > 12f &&
+                        (prev == null || abs(prev.left - box.left) > 2f || abs(prev.top - box.top) > 2f || abs(prev.width - box.width) > 2f)
+                    ) {
                         measuredUnscaledArtRect = box
                     }
                 }
@@ -851,6 +870,9 @@ fun ExpandedMusicPlayerOverlay(
                     )
                 )
             }
+            var blurredArtBitmap by remember(song.thumbnailUrl) {
+                mutableStateOf(AlbumColorExtractor.getCachedBlurredBackdrop(song.thumbnailUrl))
+            }
             LaunchedEffect(song.id, song.thumbnailUrl, palette.isDark) {
                 extractedArtPalette = AlbumColorExtractor.extractPalette(
                     context = context,
@@ -859,15 +881,20 @@ fun ExpandedMusicPlayerOverlay(
                     fallbackPrimary = palette.primary,
                     fallbackBackground = palette.background
                 )
+                if (blurredArtBitmap == null) {
+                    blurredArtBitmap = AlbumColorExtractor.getOrCreateBlurredBackdrop(
+                        context = context,
+                        imageUrl = song.thumbnailUrl
+                    )
+                }
             }
-            val animParticle1 by animateColorAsState(extractedArtPalette.spotPrimary, tween(850, easing = EaseInOutCubic), label = "part1")
-            val animParticle2 by animateColorAsState(extractedArtPalette.spotSecondary, tween(850, easing = EaseInOutCubic), label = "part2")
-            val animParticle3 by animateColorAsState(extractedArtPalette.spotTertiary, tween(850, easing = EaseInOutCubic), label = "part3")
+            val animParticle1 by animateColorAsState(extractedArtPalette.spotPrimary, tween(650, easing = EaseInOutCubic), label = "part1")
+            val animParticle2 by animateColorAsState(extractedArtPalette.spotSecondary, tween(650, easing = EaseInOutCubic), label = "part2")
+            val animParticle3 by animateColorAsState(extractedArtPalette.spotTertiary, tween(650, easing = EaseInOutCubic), label = "part3")
 
             val coverParticles = remember {
-                // Higher density (~96) ultra-fine sand particles strictly beside left & right cover edges
                 val rng = java.util.Random(4207L)
-                List(96) { i ->
+                List(72) { i ->
                     val side = if (i % 2 == 0) -1f else 1f
                     CoverEdgeParticle(
                         side = side,
@@ -886,20 +913,24 @@ fun ExpandedMusicPlayerOverlay(
             var smoothBassPulse by remember { mutableFloatStateOf(0f) }
             val isPlayingState = rememberUpdatedState(isPlaying)
 
-            LaunchedEffect(isOverlayPresent) {
+            LaunchedEffect(isOverlayPresent, isPlaying, isLyricsOpen) {
+                if (!isOverlayPresent || !isPlaying || isLyricsOpen) {
+                    smoothBeatEnergy = 0f
+                    smoothBassPulse = 0f
+                    return@LaunchedEffect
+                }
                 var lastNanos = System.nanoTime()
                 while (true) {
                     withFrameNanos { now ->
                         val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                         lastNanos = now
-                        val analyzer = PurpleGlassApp.instance.beatAnalyzer
-                        val targetEnergy = if (isPlayingState.value) analyzer.liveBeatEnergy else 0f
-                        val targetPulse = if (isPlayingState.value) analyzer.liveBassPulse else 0f
-                        smoothBeatEnergy = smoothBeatEnergy * 0.85f + targetEnergy * 0.15f
-                        smoothBassPulse = smoothBassPulse * 0.78f + targetPulse * 0.22f
-
-                        if (morphProgress.value > 0.25f) {
-                            // Calm sand drift at rest; slightly livelier swirl on music beats
+                        // Pause heavy particle math during active expand/collapse morph so morph runs at peak FPS
+                        if (morphProgress.value > 0.96f) {
+                            val analyzer = PurpleGlassApp.instance.beatAnalyzer
+                            val targetEnergy = if (isPlayingState.value) analyzer.liveBeatEnergy else 0f
+                            val targetPulse = if (isPlayingState.value) analyzer.liveBassPulse else 0f
+                            smoothBeatEnergy = smoothBeatEnergy * 0.85f + targetEnergy * 0.15f
+                            smoothBassPulse = smoothBassPulse * 0.78f + targetPulse * 0.22f
                             val speed = 0.44f + smoothBeatEnergy * 3.15f
                             particlePhase += dt * speed
                         }
@@ -913,164 +944,151 @@ fun ExpandedMusicPlayerOverlay(
                 return (startCornerPx * (ramp + bloom)).coerceAtLeast(0f)
             }
 
-            // Reused dynamic GPU outline for the flying artwork (no shadowElevation CPU hull!)
-            val flyingArtMorphShape = remember(startArtRect, unscaledEndArt, density) {
-                object : Shape {
-                    override fun createOutline(
-                        size: Size,
-                        layoutDirection: LayoutDirection,
-                        density: Density
-                    ): Outline {
-                        val t = morphProgress.value.coerceIn(0f, 1f)
-                        val baseS = startArtRect.width / unscaledEndArt.width.coerceAtLeast(1f)
-                        val curScale = (baseS + (artScaleState.value - baseS) * t).coerceAtLeast(0.05f)
-                        val targetCornerPx = startArtCornerPx + (endArtCornerPx - startArtCornerPx) * t +
-                            sin(t * PI).toFloat() * artBloomPx
-                        val unscaledCorner = (targetCornerPx / curScale).coerceIn(0f, size.minDimension * 0.5f)
-                        return Outline.Rounded(
-                            RoundRect(
-                                left = 0f,
-                                top = 0f,
-                                right = size.width,
-                                bottom = size.height,
-                                cornerRadius = CornerRadius(unscaledCorner, unscaledCorner)
-                            )
-                        )
-                    }
-                }
-            }
-
-            val playerBgHazeState = remember { HazeState() }
-
-            // Pure Skia hardware-accelerated backdrop scrim + morphing container (ZERO HWUI Outline shadow/stencil stalls!)
+            // Pure Skia hardware-accelerated backdrop scrim + clipped morphing container (ZERO live Haze/blur passes!)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawBehind {
                         val t = morphProgress.value.coerceIn(0f, 1f)
                         if (t > 0.001f && t < 0.999f) {
-                            drawRect(Color.Black.copy(alpha = 0.44f * t))
-                        }
-                        val l = startBarRect.left * (1f - t)
-                        val top = startBarRect.top * (1f - t)
-                        val r = startBarRect.right + (size.width - startBarRect.right) * t
-                        val b = startBarRect.bottom + (size.height - startBarRect.bottom) * t
-                        val c = containerCornerPx(t)
-                        val bg = lerpColor(miniBgColor, palette.background, (t * 1.18f).coerceIn(0f, 1f))
-                        drawRoundRect(
-                            color = bg,
-                            topLeft = Offset(l, top),
-                            size = Size((r - l).coerceAtLeast(1f), (b - top).coerceAtLeast(1f)),
-                            cornerRadius = CornerRadius(c, c)
-                        )
-
-                        // Minimal sand-sized beat particles hugging strictly beside the left & right edges of the cover artwork
-                        val particleVis = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f) *
-                            (if (isLyricsOpenState.value) 0f else 1f)
-                        if (particleVis > 0.01f && unscaledEndArt.width > 40f) {
-                            val artCenterY = (unscaledEndArt.top + unscaledEndArt.bottom) * 0.5f
-                            val artH = unscaledEndArt.height
-                            val minOut = 4.dp.toPx()
-                            val maxOut = 32.dp.toPx()
-                            val driftAmpY = 6.5.dp.toPx()
-                            val beatPushPx = smoothBassPulse * 8.5.dp.toPx()
-
-                            coverParticles.forEach { pt ->
-                                val edgeX = if (pt.side < 0f) unscaledEndArt.left else unscaledEndArt.right
-                                val swayX = sin(particlePhase * pt.speedMul + pt.phaseSeed) * 4.5.dp.toPx()
-                                val baseDist = minOut + pt.distanceFrac * (maxOut - minOut) + beatPushPx * (0.4f + pt.distanceFrac * 0.6f)
-                                val px = edgeX + pt.side * baseDist + swayX
-                                val py = artCenterY + pt.yFrac * artH +
-                                    cos(particlePhase * pt.speedMul * 0.92f + pt.phaseSeed) * driftAmpY
-
-                                val dotColor = when (pt.colorSlot) {
-                                    0 -> animParticle1
-                                    1 -> animParticle2
-                                    else -> animParticle3
-                                }
-                                val rPx = pt.radiusDp.dp.toPx() * (1f + smoothBassPulse * 0.24f)
-                                val twinkle = (0.5f + 0.5f * sin(particlePhase * 1.25f + pt.phaseSeed * 1.4f))
-                                val baseAlpha = (0.28f + twinkle * 0.36f + smoothBeatEnergy * 0.32f).coerceIn(0f, 0.92f) * particleVis
-
-                                drawCircle(
-                                    color = dotColor.copy(alpha = baseAlpha * 0.20f),
-                                    radius = rPx * 2.1f,
-                                    center = Offset(px, py)
-                                )
-                                drawCircle(
-                                    color = dotColor.copy(alpha = baseAlpha),
-                                    radius = rPx,
-                                    center = Offset(px, py)
-                                )
-                            }
-                        }
-
-                        val tailStrokeFade = (t / 0.14f).coerceIn(0f, 1f) * (1f - t)
-                        if (t > 0.002f && t < 0.998f) {
-                            drawRoundRect(
-                                color = palette.primary.copy(alpha = 0.16f * tailStrokeFade),
-                                topLeft = Offset(l, top),
-                                size = Size((r - l).coerceAtLeast(1f), (b - top).coerceAtLeast(1f)),
-                                cornerRadius = CornerRadius(c, c),
-                                style = Stroke(width = 1.dp.toPx())
-                            )
+                            drawRect(Color.Black.copy(alpha = 0.36f * t))
                         }
                     }
             ) {
-                // Soft atmospheric blurred artwork & color aura behind player controls (Haze source)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .haze(
-                            state = playerBgHazeState,
-                            style = HazeDefaults.style(backgroundColor = palette.background)
-                        )
                         .graphicsLayer {
                             val t = morphProgress.value.coerceIn(0f, 1f)
-                            alpha = ((t - 0.35f) / 0.55f).coerceIn(0f, 1f)
+                            if (t < 0.999f) {
+                                val l = startBarRect.left * (1f - t)
+                                val top = startBarRect.top * (1f - t)
+                                val r = startBarRect.right + (fullWPx - startBarRect.right) * t
+                                val b = startBarRect.bottom + (fullHPx - startBarRect.bottom) * t
+                                val c = containerCornerPx(t)
+                                shape = MorphRectClipShape(l, top, r, b, c)
+                                clip = true
+                            } else {
+                                shape = RectangleShape
+                                clip = false
+                            }
                         }
                         .drawBehind {
-                            val auraAlpha = if (palette.isDark) 0.34f else 0.26f
+                            val t = morphProgress.value.coerceIn(0f, 1f)
+                            val l = startBarRect.left * (1f - t)
+                            val top = startBarRect.top * (1f - t)
+                            val r = startBarRect.right + (size.width - startBarRect.right) * t
+                            val b = startBarRect.bottom + (size.height - startBarRect.bottom) * t
+                            val c = containerCornerPx(t)
+                            val bg = lerpColor(miniBgColor, palette.background, (t * 1.18f).coerceIn(0f, 1f))
+                            val bgAlpha = if (palette.isDark) {
+                                0.82f + 0.18f * (t / 0.22f).coerceIn(0f, 1f)
+                            } else {
+                                0.88f + 0.12f * (t / 0.22f).coerceIn(0f, 1f)
+                            }
+                            if (t < 0.999f) {
+                                drawRect(color = bg.copy(alpha = bgAlpha))
+                            } else {
+                                drawRect(color = palette.background)
+                            }
+
+                            val particleVis = ((t - 0.85f) / 0.15f).coerceIn(0f, 1f) *
+                                (if (isLyricsOpenState.value) 0f else 1f)
+                            if (particleVis > 0.01f && unscaledEndArt.width > 40f) {
+                                val artCenterY = (unscaledEndArt.top + unscaledEndArt.bottom) * 0.5f
+                                val artH = unscaledEndArt.height
+                                val minOut = 4.dp.toPx()
+                                val maxOut = 32.dp.toPx()
+                                val driftAmpY = 6.5.dp.toPx()
+                                val beatPushPx = smoothBassPulse * 8.5.dp.toPx()
+
+                                coverParticles.forEach { pt ->
+                                    val edgeX = if (pt.side < 0f) unscaledEndArt.left else unscaledEndArt.right
+                                    val swayX = sin(particlePhase * pt.speedMul + pt.phaseSeed) * 4.5.dp.toPx()
+                                    val baseDist = minOut + pt.distanceFrac * (maxOut - minOut) + beatPushPx * (0.4f + pt.distanceFrac * 0.6f)
+                                    val px = edgeX + pt.side * baseDist + swayX
+                                    val py = artCenterY + pt.yFrac * artH +
+                                        cos(particlePhase * pt.speedMul * 0.92f + pt.phaseSeed) * driftAmpY
+
+                                    val dotColor = when (pt.colorSlot) {
+                                        0 -> animParticle1
+                                        1 -> animParticle2
+                                        else -> animParticle3
+                                    }
+                                    val rPx = pt.radiusDp.dp.toPx() * (1f + smoothBassPulse * 0.24f)
+                                    val twinkle = (0.5f + 0.5f * sin(particlePhase * 1.25f + pt.phaseSeed * 1.4f))
+                                    val baseAlpha = (0.28f + twinkle * 0.36f + smoothBeatEnergy * 0.32f).coerceIn(0f, 0.92f) * particleVis
+
+                                    drawCircle(
+                                        color = dotColor.copy(alpha = baseAlpha * 0.20f),
+                                        radius = rPx * 2.1f,
+                                        center = Offset(px, py)
+                                    )
+                                    drawCircle(
+                                        color = dotColor.copy(alpha = baseAlpha),
+                                        radius = rPx,
+                                        center = Offset(px, py)
+                                    )
+                                }
+                            }
+
+                            val tailStrokeFade = (t / 0.14f).coerceIn(0f, 1f) * (1f - t)
+                            if (t > 0.002f && t < 0.998f) {
+                                drawRoundRect(
+                                    color = palette.primary.copy(alpha = 0.16f * tailStrokeFade),
+                                    topLeft = Offset(l, top),
+                                    size = Size((r - l).coerceAtLeast(1f), (b - top).coerceAtLeast(1f)),
+                                    cornerRadius = CornerRadius(c, c),
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
+                            }
+                        }
+            ) {
+                // Pre-rendered & cached blurred album-art texture + color aura (0ms GPU blur cost!)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val t = morphProgress.value.coerceIn(0f, 1f)
+                            alpha = ((t - 0.32f) / 0.56f).coerceIn(0f, 1f)
+                        }
+                        .drawBehind {
+                            val auraAlpha = if (palette.isDark) 0.30f else 0.22f
                             drawRect(
                                 brush = Brush.radialGradient(
                                     colors = listOf(animParticle1.copy(alpha = auraAlpha), Color.Transparent),
-                                    center = Offset(size.width * 0.22f, size.height * 0.28f),
+                                    center = Offset(size.width * 0.20f, size.height * 0.26f),
                                     radius = size.maxDimension * 0.72f
                                 )
                             )
                             drawRect(
                                 brush = Brush.radialGradient(
                                     colors = listOf(animParticle2.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
-                                    center = Offset(size.width * 0.82f, size.height * 0.62f),
+                                    center = Offset(size.width * 0.82f, size.height * 0.64f),
                                     radius = size.maxDimension * 0.68f
                                 )
                             )
                         }
                 ) {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        ArtworkImage(
-                            url = song.thumbnailUrl,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .blur(58.dp)
-                                .graphicsLayer {
-                                    alpha = if (palette.isDark) 0.22f else 0.16f
-                                    scaleX = 1.25f
-                                    scaleY = 1.25f
-                                },
-                            cornerRadius = 0.dp
+                    blurredArtBitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = if (palette.isDark) 0.34f else 0.25f,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
-                // Pre-warmed mini-bar ghost row anchored to startBarRect, fading cleanly on GPU
+                // Pre-warmed mini-bar ghost row anchored to startBarRect, fading smoothly without sudden pop
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(startBarRect.left.roundToInt(), startBarRect.top.roundToInt()) }
                         .size(startBarWDp, startBarHDp)
                         .graphicsLayer {
                             val t = morphProgress.value.coerceIn(0f, 1f)
-                            alpha = (1f - (t / 0.22f)).coerceIn(0f, 1f)
-                            translationY = (0f - startBarRect.top) * t * 0.12f
+                            alpha = (1f - (t / 0.28f)).coerceIn(0f, 1f)
+                            translationY = (0f - startBarRect.top) * t * 0.08f
                         },
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -1086,14 +1104,14 @@ fun ExpandedMusicPlayerOverlay(
                     )
                 }
 
-                // Full Now Playing UI laid out ONCE at exact full screen size; pure GPU matrix/alpha glide
+                // Full Now Playing UI laid out ONCE; reaches alpha 0 cleanly before morph reaches MiniPlayer size!
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             val t = morphProgress.value.coerceIn(0f, 1f)
-                            alpha = ((t - 0.14f) / 0.54f).coerceIn(0f, 1f)
-                            val s = 0.92f + 0.08f * t
+                            alpha = ((t - 0.36f) / 0.52f).coerceIn(0f, 1f)
+                            val s = 0.94f + 0.06f * t
                             scaleX = s
                             scaleY = s
                             translationY = (1f - t) * contentSlidePx
@@ -1116,20 +1134,18 @@ fun ExpandedMusicPlayerOverlay(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
                                 modifier = Modifier
+                                    .align(Alignment.CenterStart)
                                     .frostedGlassSurface(
                                         shape = RoundedCornerShape(16.dp),
-                                        hazeState = playerBgHazeState,
-                                        blurRadius = 24.dp,
-                                        darkAlpha = 0.45f,
-                                        lightAlpha = 0.55f,
-                                        fallbackColor = palette.surface.copy(alpha = 0.85f)
+                                        hazeState = null,
+                                        darkAlpha = 0.54f,
+                                        lightAlpha = 0.68f,
+                                        fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
                                     )
                                     .expressiveTouchReactive {
                                         if (isLyricsOpen) onToggleLyrics(false) else onCollapse()
@@ -1145,12 +1161,17 @@ fun ExpandedMusicPlayerOverlay(
                                 }
                             }
 
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(top = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text(
                                     text = if (isLyricsOpen) "LYRICS" else "NOW PLAYING",
                                     color = palette.textMuted,
                                     fontFamily = SfProFontFamily,
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 1.5.sp
                                 )
@@ -1168,6 +1189,7 @@ fun ExpandedMusicPlayerOverlay(
                             }
 
                             Row(
+                                modifier = Modifier.align(Alignment.CenterEnd),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1175,11 +1197,10 @@ fun ExpandedMusicPlayerOverlay(
                                     modifier = Modifier
                                         .frostedGlassSurface(
                                             shape = RoundedCornerShape(16.dp),
-                                            hazeState = playerBgHazeState,
-                                            blurRadius = 24.dp,
-                                            darkAlpha = 0.45f,
-                                            lightAlpha = 0.55f,
-                                            fallbackColor = palette.surface.copy(alpha = 0.85f)
+                                            hazeState = null,
+                                            darkAlpha = 0.54f,
+                                            lightAlpha = 0.68f,
+                                            fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
                                         )
                                         .expressiveTouchReactive {
                                             Haptics.tick(context, view, strong = false)
@@ -1200,11 +1221,10 @@ fun ExpandedMusicPlayerOverlay(
                                     modifier = Modifier
                                         .frostedGlassSurface(
                                             shape = RoundedCornerShape(16.dp),
-                                            hazeState = playerBgHazeState,
-                                            blurRadius = 24.dp,
-                                            darkAlpha = 0.45f,
-                                            lightAlpha = 0.55f,
-                                            fallbackColor = palette.surface.copy(alpha = 0.85f)
+                                            hazeState = null,
+                                            darkAlpha = 0.54f,
+                                            lightAlpha = 0.68f,
+                                            fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
                                         )
                                         .expressiveTouchReactive { onAddToPlaylist(song) }
                                 ) {
@@ -1227,15 +1247,13 @@ fun ExpandedMusicPlayerOverlay(
                             targetState = isLyricsOpen,
                             transitionSpec = {
                                 if (targetState) {
-                                    (slideInVertically(spring(dampingRatio = 0.82f, stiffness = 360f)) { it / 5 } +
-                                        fadeIn(tween(260, easing = EaseOutCubic)) +
-                                        scaleIn(tween(260), initialScale = 0.96f)) togetherWith
-                                        (fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 0.96f))
+                                    (slideInVertically(spring(dampingRatio = 0.84f, stiffness = 400f)) { it / 6 } +
+                                        fadeIn(tween(240, easing = EaseOutCubic))) togetherWith
+                                        fadeOut(tween(180))
                                 } else {
-                                    (fadeIn(tween(260, easing = EaseOutCubic)) +
-                                        scaleIn(tween(260), initialScale = 0.96f)) togetherWith
-                                        (slideOutVertically(tween(240, easing = EaseInOutCubic)) { it / 5 } +
-                                            fadeOut(tween(200)))
+                                    fadeIn(tween(240, easing = EaseOutCubic)) togetherWith
+                                        (slideOutVertically(tween(220, easing = EaseInOutCubic)) { it / 6 } +
+                                            fadeOut(tween(180)))
                                 }
                             },
                             modifier = Modifier
@@ -1249,7 +1267,6 @@ fun ExpandedMusicPlayerOverlay(
                                     lyricsResult = lyricsState,
                                     isLoading = isLoadingLyrics,
                                     positionMs = positionMs,
-                                    hazeState = playerBgHazeState,
                                     onSeek = onSeek,
                                     onRetryLyrics = { onRetryLyrics(song) },
                                     onCloseLyrics = { onToggleLyrics(false) },
@@ -1272,7 +1289,7 @@ fun ExpandedMusicPlayerOverlay(
                                             artScale = artScale,
                                             slideDirection = trackSlideDir,
                                             morphAlphaProvider = {
-                                                if (!isLyricsOpenState.value && morphProgress.value < 0.999f) 0f else 1f
+                                                if (!isLyricsOpenState.value && morphProgress.value < 0.96f) 0f else 1f
                                             },
                                             onSwipeNext = {
                                                 trackSlideDir = 1
@@ -1348,7 +1365,6 @@ fun ExpandedMusicPlayerOverlay(
                                             onOpenRingtone = onOpenRingtone,
                                             activeOutput = activeOutput,
                                             eqEnabled = eqEnabled,
-                                            hazeState = playerBgHazeState,
                                             onOpenOutputPicker = onOpenOutputPicker,
                                             onOpenEqualizer = onOpenEqualizer,
                                             onOpenOriginalSource = { onOpenOriginalSource(song) }
@@ -1366,7 +1382,7 @@ fun ExpandedMusicPlayerOverlay(
                                         artScale = artScale,
                                         slideDirection = trackSlideDir,
                                         morphAlphaProvider = {
-                                            if (!isLyricsOpenState.value && morphProgress.value < 0.999f) 0f else 1f
+                                            if (!isLyricsOpenState.value && morphProgress.value < 0.96f) 0f else 1f
                                         },
                                         onSwipeNext = {
                                             trackSlideDir = 1
@@ -1439,7 +1455,6 @@ fun ExpandedMusicPlayerOverlay(
                                         onOpenRingtone = onOpenRingtone,
                                         activeOutput = activeOutput,
                                         eqEnabled = eqEnabled,
-                                        hazeState = playerBgHazeState,
                                         onOpenOutputPicker = onOpenOutputPicker,
                                         onOpenEqualizer = onOpenEqualizer,
                                         onOpenOriginalSource = { onOpenOriginalSource(song) }
@@ -1451,6 +1466,7 @@ fun ExpandedMusicPlayerOverlay(
                 }
             }
             }
+            }
 
             // Pre-warmed GPU Flying Artwork (fixed target size; pure RenderNode scale/translate/clip, zero HWUI shadow hull churn)
             Box(
@@ -1458,29 +1474,48 @@ fun ExpandedMusicPlayerOverlay(
                     .size(endArtWDp, endArtHDp)
                     .graphicsLayer {
                         val t = morphProgress.value.coerceIn(0f, 1f)
-                        val showFlying = !isLyricsOpenState.value && t < 0.999f
-                        alpha = if (showFlying) 1f else 0f
+                        val lyricsOpen = isLyricsOpenState.value
+                        val showFlying = if (!lyricsOpen) t < 0.999f else t < 0.24f
+                        alpha = if (!showFlying) {
+                            0f
+                        } else if (!lyricsOpen) {
+                            if (t >= 0.96f) ((1f - t) / 0.04f).coerceIn(0f, 1f) else 1f
+                        } else {
+                            (1f - (t / 0.24f)).coerceIn(0f, 1f)
+                        }
 
-                        val startCx = (startArtRect.left + startArtRect.right) * 0.5f
-                        val startCy = (startArtRect.top + startArtRect.bottom) * 0.5f
-                        val endCx = (unscaledEndArt.left + unscaledEndArt.right) * 0.5f
-                        val endCy = (unscaledEndArt.top + unscaledEndArt.bottom) * 0.5f
+                        if (showFlying) {
+                            val startCx = (startArtRect.left + startArtRect.right) * 0.5f
+                            val startCy = (startArtRect.top + startArtRect.bottom) * 0.5f
+                            val endCx = (unscaledEndArt.left + unscaledEndArt.right) * 0.5f
+                            val endCy = (unscaledEndArt.top + unscaledEndArt.bottom) * 0.5f
 
-                        val xProgress = sin(t * PI * 0.5).toFloat()
-                        val curCx = startCx + (endCx - startCx) * xProgress
-                        val curCy = startCy + (endCy - startCy) * t
+                            val xProgress = sin(t * PI * 0.5).toFloat()
+                            val curCx = startCx + (endCx - startCx) * xProgress
+                            val curCy = startCy + (endCy - startCy) * t
 
-                        val baseScaleX = startArtRect.width / unscaledEndArt.width.coerceAtLeast(1f)
-                        val baseScaleY = startArtRect.height / unscaledEndArt.height.coerceAtLeast(1f)
-                        val targetScale = artScaleState.value
+                            val baseScaleX = startArtRect.width / unscaledEndArt.width.coerceAtLeast(1f)
+                            val baseScaleY = startArtRect.height / unscaledEndArt.height.coerceAtLeast(1f)
+                            val targetScale = artScaleState.value
+                            val curScaleX = baseScaleX + (targetScale - baseScaleX) * t
+                            val curScaleY = baseScaleY + (targetScale - baseScaleY) * t
 
-                        scaleX = baseScaleX + (targetScale - baseScaleX) * t
-                        scaleY = baseScaleY + (targetScale - baseScaleY) * t
-                        translationX = curCx - unscaledEndArt.width * 0.5f
-                        translationY = curCy - unscaledEndArt.height * 0.5f
+                            scaleX = curScaleX
+                            scaleY = curScaleY
+                            translationX = curCx - unscaledEndArt.width * 0.5f
+                            translationY = curCy - unscaledEndArt.height * 0.5f
 
-                        shape = flyingArtMorphShape
-                        clip = true
+                            val targetCornerPx = startArtCornerPx + (endArtCornerPx - startArtCornerPx) * t +
+                                sin(t * PI).toFloat() * artBloomPx
+                            val safeScale = curScaleX.coerceAtLeast(0.05f)
+                            val maxHalf = minOf(unscaledEndArt.width, unscaledEndArt.height) * 0.5f
+                            val unscaledCorner = (targetCornerPx / safeScale).coerceIn(0f, maxHalf)
+                            shape = MorphRectClipShape(0f, 0f, unscaledEndArt.width, unscaledEndArt.height, unscaledCorner)
+                            clip = true
+                        } else {
+                            shape = RectangleShape
+                            clip = false
+                        }
                     }
             ) {
                 ArtworkImage(
@@ -1731,7 +1766,6 @@ private fun PlayerControlsBlock(
     onOpenRingtone: (Song) -> Unit,
     activeOutput: AudioOutputOption? = null,
     eqEnabled: Boolean = false,
-    hazeState: HazeState? = null,
     onOpenOutputPicker: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     onOpenOriginalSource: () -> Unit = {}
@@ -1879,11 +1913,10 @@ private fun PlayerControlsBlock(
                 modifier = Modifier
                     .frostedGlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        hazeState = hazeState,
-                        blurRadius = 24.dp,
-                        darkAlpha = 0.48f,
-                        lightAlpha = 0.60f,
-                        fallbackColor = palette.secondaryContainer
+                        hazeState = null,
+                        darkAlpha = 0.56f,
+                        lightAlpha = 0.72f,
+                        fallbackColor = palette.secondaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.84f)
                     )
                     .expressiveTouchReactive(onClick = onOpenLyrics)
             ) {
@@ -1919,11 +1952,14 @@ private fun PlayerControlsBlock(
                 modifier = Modifier
                     .frostedGlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        hazeState = hazeState,
-                        blurRadius = 24.dp,
-                        darkAlpha = if (isExternal) 0.62f else 0.48f,
-                        lightAlpha = if (isExternal) 0.72f else 0.60f,
-                        fallbackColor = if (isExternal) palette.primaryContainer else palette.secondaryContainer
+                        hazeState = null,
+                        darkAlpha = 0.62f,
+                        lightAlpha = 0.76f,
+                        fallbackColor = if (isExternal) {
+                            palette.primaryContainer.copy(alpha = if (palette.isDark) 0.82f else 0.88f)
+                        } else {
+                            palette.secondaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.84f)
+                        }
                     )
                     .expressiveTouchReactive {
                         Haptics.tick(context, view, strong = false)
@@ -1959,11 +1995,10 @@ private fun PlayerControlsBlock(
                 modifier = Modifier
                     .frostedGlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        hazeState = hazeState,
-                        blurRadius = 24.dp,
-                        darkAlpha = 0.48f,
-                        lightAlpha = 0.60f,
-                        fallbackColor = palette.secondaryContainer
+                        hazeState = null,
+                        darkAlpha = 0.56f,
+                        lightAlpha = 0.72f,
+                        fallbackColor = palette.secondaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.84f)
                     )
                     .expressiveTouchReactive {
                         Haptics.tick(context, view, strong = false)
@@ -1991,11 +2026,10 @@ private fun PlayerControlsBlock(
                 .fillMaxWidth()
                 .frostedGlassSurface(
                     shape = RoundedCornerShape(36.dp),
-                    hazeState = hazeState,
-                    blurRadius = 28.dp,
-                    darkAlpha = 0.52f,
-                    lightAlpha = 0.64f,
-                    fallbackColor = palette.surface
+                    hazeState = null,
+                    darkAlpha = 0.58f,
+                    lightAlpha = 0.74f,
+                    fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.68f else 0.80f)
                 )
         ) {
             Row(
@@ -2056,7 +2090,6 @@ private fun LyricsPageContent(
     lyricsResult: LyricsResult?,
     isLoading: Boolean,
     positionMs: Long,
-    hazeState: HazeState? = null,
     onSeek: (Long) -> Unit,
     onRetryLyrics: () -> Unit = {},
     onCloseLyrics: () -> Unit,
@@ -2110,11 +2143,10 @@ private fun LyricsPageContent(
                 .weight(1f)
                 .frostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    hazeState = hazeState,
-                    blurRadius = 30.dp,
-                    darkAlpha = 0.54f,
-                    lightAlpha = 0.66f,
-                    fallbackColor = palette.surface
+                    hazeState = null,
+                    darkAlpha = 0.56f,
+                    lightAlpha = 0.72f,
+                    fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.68f else 0.80f)
                 )
         ) {
             when {

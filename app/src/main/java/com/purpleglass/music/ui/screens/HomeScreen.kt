@@ -1,5 +1,6 @@
 package com.purpleglass.music.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -13,6 +14,9 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -62,7 +66,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -165,13 +168,13 @@ fun HomeScreen(
     var introStage by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         introStage = 1
-        delay(150L)
+        delay(80L)
         introStage = 2
-        delay(170L)
+        delay(90L)
         introStage = 3
-        delay(190L)
+        delay(100L)
         introStage = 4
-        delay(150L)
+        delay(80L)
         introStage = 5
     }
 
@@ -180,40 +183,63 @@ fun HomeScreen(
         val sidePad = if (isWide) 28.dp else 18.dp
         val cardWidth = if (isWide) 168.dp else 148.dp
 
-        when {
-            selectedRemotePlaylist != null -> {
-                RemotePlaylistDetailView(
-                    playlist = selectedRemotePlaylist,
-                    isLoading = isLoadingDetail,
-                    currentPlayingId = currentPlayingId,
-                    downloadsInProgress = downloadsInProgress,
-                    sidePad = sidePad,
-                    bottomPadding = bottomPadding,
-                    onBack = onCloseDetail,
-                    onPlaySong = onPlaySong,
-                    onToggleLike = onToggleLike,
-                    onMoreSongOptions = onMoreSongOptions
-                )
-            }
+        val viewMode = when {
+            selectedRemotePlaylist != null -> 2
+            selectedArtist != null -> 1
+            else -> 0
+        }
 
-            selectedArtist != null -> {
-                ArtistProfileView(
-                    artist = selectedArtist,
-                    isLoading = isLoadingDetail,
-                    currentPlayingId = currentPlayingId,
-                    downloadsInProgress = downloadsInProgress,
-                    sidePad = sidePad,
-                    cardWidth = cardWidth,
-                    bottomPadding = bottomPadding,
-                    onBack = onCloseDetail,
-                    onOpenPlaylist = onOpenRemotePlaylist,
-                    onPlaySong = onPlaySong,
-                    onToggleLike = onToggleLike,
-                    onMoreSongOptions = onMoreSongOptions
-                )
-            }
+        AnimatedContent(
+            targetState = viewMode,
+            transitionSpec = {
+                if (targetState > initialState) {
+                    (fadeIn(tween(240, easing = EaseOutCubic)) +
+                        slideInHorizontally(tween(240, easing = EaseOutCubic)) { it / 10 }) togetherWith
+                        (fadeOut(tween(180, easing = EaseInOutCubic)) +
+                            slideOutHorizontally(tween(180, easing = EaseInOutCubic)) { -it / 14 })
+                } else {
+                    (fadeIn(tween(240, easing = EaseOutCubic)) +
+                        slideInHorizontally(tween(240, easing = EaseOutCubic)) { -it / 14 }) togetherWith
+                        (fadeOut(tween(180, easing = EaseInOutCubic)) +
+                            slideOutHorizontally(tween(180, easing = EaseInOutCubic)) { it / 10 })
+                }
+            },
+            label = "homeDetailNav"
+        ) { mode ->
+            when (mode) {
+                2 -> selectedRemotePlaylist?.let { pl ->
+                    RemotePlaylistDetailView(
+                        playlist = pl,
+                        isLoading = isLoadingDetail,
+                        currentPlayingId = currentPlayingId,
+                        downloadsInProgress = downloadsInProgress,
+                        sidePad = sidePad,
+                        bottomPadding = bottomPadding,
+                        onBack = onCloseDetail,
+                        onPlaySong = onPlaySong,
+                        onToggleLike = onToggleLike,
+                        onMoreSongOptions = onMoreSongOptions
+                    )
+                }
 
-            else -> {
+                1 -> selectedArtist?.let { art ->
+                    ArtistProfileView(
+                        artist = art,
+                        isLoading = isLoadingDetail,
+                        currentPlayingId = currentPlayingId,
+                        downloadsInProgress = downloadsInProgress,
+                        sidePad = sidePad,
+                        cardWidth = cardWidth,
+                        bottomPadding = bottomPadding,
+                        onBack = onCloseDetail,
+                        onOpenPlaylist = onOpenRemotePlaylist,
+                        onPlaySong = onPlaySong,
+                        onToggleLike = onToggleLike,
+                        onMoreSongOptions = onMoreSongOptions
+                    )
+                }
+
+                else -> {
                 RubberBandContainer {
                     LazyColumn(
                         state = homeListState,
@@ -775,6 +801,7 @@ fun HomeScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -786,18 +813,13 @@ private fun SequencedElement(
 ) {
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(320, easing = EaseOutCubic),
+        animationSpec = tween(260, easing = EaseOutCubic),
         label = "seqAlpha"
     )
     val offsetY by animateDpAsState(
-        targetValue = if (visible) 0.dp else 22.dp,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 360f),
+        targetValue = if (visible) 0.dp else 16.dp,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f),
         label = "seqY"
-    )
-    val blurDp by animateDpAsState(
-        targetValue = if (visible) 0.dp else 7.dp,
-        animationSpec = tween(300, easing = EaseOutCubic),
-        label = "seqBlur"
     )
 
     Box(
@@ -806,11 +828,6 @@ private fun SequencedElement(
                 this.alpha = alpha
                 this.translationY = offsetY.toPx()
             }
-            .then(
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && blurDp > 0.2.dp) {
-                    Modifier.blur(blurDp)
-                } else Modifier
-            )
     ) {
         content()
     }

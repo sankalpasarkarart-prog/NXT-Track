@@ -21,7 +21,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutCubic
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -35,12 +34,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material3.AlertDialog
@@ -59,7 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -88,6 +89,7 @@ import com.purpleglass.music.ui.components.NavTab
 import com.purpleglass.music.ui.components.PixelExpressiveNavBar
 import com.purpleglass.music.ui.components.PlaylistPickerDialog
 import com.purpleglass.music.ui.components.SongOptionsSheet
+import com.purpleglass.music.ui.player.AlbumColorExtractor
 import com.purpleglass.music.ui.player.EqualizerSheet
 import com.purpleglass.music.ui.player.ExpandedMusicPlayerOverlay
 import com.purpleglass.music.ui.player.MiniPlayerBar
@@ -108,7 +110,9 @@ import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
 import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -374,6 +378,22 @@ private fun NxtTrackMainApp(
     val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
     val ringtoneState by viewModel.ringtoneState.collectAsState()
 
+    LaunchedEffect(currentSong?.id, currentSong?.thumbnailUrl, isDarkMode) {
+        currentSong?.let { active ->
+            AlbumColorExtractor.extractPalette(
+                context = context,
+                imageUrl = active.thumbnailUrl,
+                isDarkTheme = isDarkMode,
+                fallbackPrimary = palette.primary,
+                fallbackBackground = palette.background
+            )
+            AlbumColorExtractor.getOrCreateBlurredBackdrop(
+                context = context,
+                imageUrl = active.thumbnailUrl
+            )
+        }
+    }
+
     LaunchedEffect(currentSong?.id, isLyricsOpen) {
         if (isLyricsOpen) {
             currentSong?.let { viewModel.loadLyricsFor(it) }
@@ -445,32 +465,12 @@ private fun NxtTrackMainApp(
     var miniArtBounds by remember { mutableStateOf(Rect.Zero) }
     val playerMorphProgress = remember { Animatable(0f) }
     val navHazeState = remember { HazeState() }
-    val hasModalOverlay = sheetSong != null ||
-        downloadModeSong != null ||
-        showEqualizerSheet ||
-        showOutputSheet ||
-        showMiniQuickMenu ||
-        showGlobalQueueSheet ||
-        showGlobalTimerSheet ||
-        playlistPickerSong != null ||
-        ringtoneState.song != null ||
-        showSpeakerKillSwitchPopup
-    val modalBgBlur by animateDpAsState(
-        targetValue = if (hasModalOverlay) 10.dp else 0.dp,
-        animationSpec = tween(220, easing = EaseInOutCubic),
-        label = "modalBgBlur"
-    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { coords -> rootBounds = coords.boundsInRoot() }
             .background(palette.background)
-            .then(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modalBgBlur > 0.2.dp) {
-                    Modifier.blur(modalBgBlur)
-                } else Modifier
-            )
     ) {
         Box(
             modifier = Modifier
@@ -642,6 +642,22 @@ private fun NxtTrackMainApp(
             }
         }
 
+        // Top status-bar frosted glass blur overlay so scrolling lists blur cleanly at the top edge too
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .windowInsetsTopHeight(WindowInsets.statusBars)
+                .hazeChild(
+                    state = navHazeState,
+                    style = HazeStyle(
+                        tint = palette.background.copy(alpha = if (palette.isDark) 0.58f else 0.65f),
+                        blurRadius = 20.dp,
+                        noiseFactor = 0.04f
+                    )
+                )
+        )
+
         // Material 3 Floating Dock (Mini Player + 4-Tab Pixel Nav Bar)
         Column(
             modifier = Modifier
@@ -667,7 +683,11 @@ private fun NxtTrackMainApp(
                             onTogglePlayPause = { player.togglePlayPause() },
                             hazeState = navHazeState,
                             alphaProvider = {
-                                if (playerMorphProgress.value > 0.0001f || isPlayerExpanded) 0f else 1f
+                                if (isPlayerExpanded || playerMorphProgress.value > 0.001f) {
+                                    (1f - (playerMorphProgress.value / 0.06f)).coerceIn(0f, 1f)
+                                } else {
+                                    1f
+                                }
                             },
                             activeOutput = activeOutput,
                             onOpenOutputPicker = { showOutputSheet = true },

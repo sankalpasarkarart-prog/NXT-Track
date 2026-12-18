@@ -1,7 +1,5 @@
 package com.purpleglass.music.ui.theme
 
-import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -15,9 +13,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,18 +36,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageShader
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -245,7 +236,7 @@ fun NextTrackTheme(
 }
 
 /**
- * Clean Material 3 Pixel Surface with interactive touch + hover spring feedback.
+ * Clean Material 3 Pixel Surface with lightweight GPU spring touch feedback.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -260,30 +251,17 @@ fun ExpressiveSurface(
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
     val view = LocalView.current
-    var isPressed by remember { mutableStateOf(false) }
-    var isHovered by remember { mutableStateOf(false) }
-    var touchPos by remember { mutableStateOf(Offset.Zero) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            isPressed && (onClick != null || onLongClick != null) -> 0.972f
-            isHovered && (onClick != null || onLongClick != null) -> 1.012f
-            else -> 1f
-        },
+        targetValue = if (isPressed && (onClick != null || onLongClick != null)) 0.972f else 1f,
         animationSpec = spring(
-            dampingRatio = 0.55f,
-            stiffness = 460f
+            dampingRatio = 0.65f,
+            stiffness = 520f
         ),
         label = "expressiveScale"
     )
-
-    val hoverAlpha by animateFloatAsState(
-        targetValue = if (isPressed || isHovered) 1f else 0f,
-        animationSpec = tween(180),
-        label = "hoverHighlight"
-    )
-
-    val interactionSource = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
@@ -293,41 +271,6 @@ fun ExpressiveSurface(
             }
             .clip(shape)
             .background(containerColor)
-            .drawWithContent {
-                drawContent()
-                if (hoverAlpha > 0.01f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.primary.copy(alpha = 0.14f * hoverAlpha),
-                                Color.Transparent
-                            ),
-                            center = if (touchPos == Offset.Zero) center else touchPos,
-                            radius = size.maxDimension * 0.7f
-                        ),
-                        center = if (touchPos == Offset.Zero) center else touchPos,
-                        radius = size.maxDimension * 0.7f
-                    )
-                }
-            }
-            .pointerInput(onClick != null || onLongClick != null) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: continue
-                        touchPos = change.position
-                        when (event.type) {
-                            PointerEventType.Press -> isPressed = true
-                            PointerEventType.Release -> isPressed = false
-                            PointerEventType.Enter, PointerEventType.Move -> isHovered = true
-                            PointerEventType.Exit -> {
-                                isHovered = false
-                                isPressed = false
-                            }
-                        }
-                    }
-                }
-            }
             .then(
                 if (onClick != null || onLongClick != null) {
                     Modifier.combinedClickable(
@@ -348,7 +291,7 @@ fun ExpressiveSurface(
 }
 
 /**
- * Interactive modifier for rows/chips: responds to hover, finger move, press, and optional long-press.
+ * Interactive modifier for rows/chips: lightweight GPU spring press scale & long-press.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -360,67 +303,19 @@ fun Modifier.expressiveTouchReactive(
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
     val view = LocalView.current
-    var isPressed by remember { mutableStateOf(false) }
-    var isHovered by remember { mutableStateOf(false) }
-    var pointerPos by remember { mutableStateOf(Offset.Zero) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = when {
-            !enabled -> 1f
-            isPressed -> 0.975f
-            isHovered -> 1.01f
-            else -> 1f
-        },
-        animationSpec = spring(dampingRatio = 0.52f, stiffness = 500f),
+        targetValue = if (enabled && isPressed) 0.976f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 540f),
         label = "rowSpringScale"
     )
-    val glowAlpha by animateFloatAsState(
-        targetValue = if (isPressed || isHovered) 1f else 0f,
-        animationSpec = tween(160),
-        label = "rowGlow"
-    )
-    val interactionSource = remember { MutableInteractionSource() }
 
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
-        }
-        .drawWithContent {
-            drawContent()
-            if (glowAlpha > 0.01f) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            palette.primary.copy(alpha = 0.12f * glowAlpha),
-                            Color.Transparent
-                        ),
-                        center = if (pointerPos == Offset.Zero) center else pointerPos,
-                        radius = size.maxDimension * 0.55f
-                    ),
-                    center = if (pointerPos == Offset.Zero) center else pointerPos,
-                    radius = size.maxDimension * 0.55f
-                )
-            }
-        }
-        .pointerInput(enabled) {
-            if (!enabled) return@pointerInput
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull() ?: continue
-                    pointerPos = change.position
-                    when (event.type) {
-                        PointerEventType.Press -> isPressed = true
-                        PointerEventType.Release -> isPressed = false
-                        PointerEventType.Enter, PointerEventType.Move -> isHovered = true
-                        PointerEventType.Exit -> {
-                            isHovered = false
-                            isPressed = false
-                        }
-                    }
-                }
-            }
         }
         .combinedClickable(
             enabled = enabled,
@@ -552,9 +447,7 @@ fun RubberBandContainer(
 }
 
 /**
- * Scroll-triggered & Tab-load reveal animation:
- * Down-to-up + Opacity 0 -> 100% + Blurriness 25% (8.dp) -> 0%.
- * Triggers cleanly whenever an item enters the LazyColumn/screen.
+ * Smooth GPU-only scroll-triggered reveal animation (zero per-item RenderEffect blur churn).
  */
 @Composable
 fun ScrollRevealItem(
@@ -567,7 +460,7 @@ fun ScrollRevealItem(
 
     LaunchedEffect(itemKey) {
         if (!visible) {
-            val delayMs = (staggerIndex.coerceIn(0, 6) * 28L)
+            val delayMs = (staggerIndex.coerceIn(0, 5) * 18L)
             if (delayMs > 0L) delay(delayMs)
             visible = true
         }
@@ -575,21 +468,21 @@ fun ScrollRevealItem(
 
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(300, easing = EaseOutCubic),
+        animationSpec = tween(220, easing = EaseOutCubic),
         label = "revealAlpha"
     )
     val offsetY by animateDpAsState(
-        targetValue = if (visible) 0.dp else 26.dp,
+        targetValue = if (visible) 0.dp else 16.dp,
         animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = 380f
+            dampingRatio = 0.82f,
+            stiffness = 460f
         ),
         label = "revealY"
     )
-    val blurDp by animateDpAsState(
-        targetValue = if (visible) 0.dp else 8.dp,
-        animationSpec = tween(290, easing = EaseOutCubic),
-        label = "revealBlur"
+    val scale by animateFloatAsState(
+        targetValue = if (visible) 1f else 0.975f,
+        animationSpec = tween(220, easing = EaseOutCubic),
+        label = "revealScale"
     )
 
     Box(
@@ -597,28 +490,25 @@ fun ScrollRevealItem(
             .graphicsLayer {
                 this.alpha = alpha
                 this.translationY = offsetY.toPx()
+                this.scaleX = scale
+                this.scaleY = scale
             }
-            .then(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.2.dp) {
-                    Modifier.blur(blurDp)
-                } else Modifier
-            )
     ) {
         content()
     }
 }
 
 /**
- * Shared frosted Liquid Glass modifier using Haze backdrop blur, sandblasted grain,
- * frost wash, and a crisp glass rim highlight.
+ * Shared silky frosted Liquid Glass modifier using Haze backdrop blur and a seamless
+ * rim highlight (no tiled noise bitmaps that could produce horizontal seams).
  */
 @Composable
 fun Modifier.frostedGlassSurface(
     shape: Shape,
     hazeState: HazeState?,
-    blurRadius: Dp = 32.dp,
-    darkAlpha: Float = 0.58f,
-    lightAlpha: Float = 0.66f,
+    blurRadius: Dp = 24.dp,
+    darkAlpha: Float = 0.66f,
+    lightAlpha: Float = 0.72f,
     fallbackColor: Color? = null
 ): Modifier {
     val palette = LocalEvergreenColors.current
@@ -627,37 +517,17 @@ fun Modifier.frostedGlassSurface(
     } else {
         Color(0xFFE7F0E7).copy(alpha = lightAlpha)
     }
-    val frostWashBrush = remember(palette.isDark) {
-        Brush.verticalGradient(
-            colors = if (palette.isDark) {
-                listOf(
-                    Color(0x20FFFFFF),
-                    Color(0x09D6E8D6),
-                    Color(0x14000000)
-                )
-            } else {
-                listOf(
-                    Color(0x3DFFFFFF),
-                    Color(0x18FFFFFF),
-                    Color(0x1293B293)
-                )
-            }
-        )
-    }
-    val grainBrush = remember(palette.isDark) {
-        createFrostedGrainBrush(isDark = palette.isDark)
-    }
     val rimBrush = remember(palette.isDark, palette.outline) {
         Brush.verticalGradient(
             colors = if (palette.isDark) {
                 listOf(
-                    Color.White.copy(alpha = 0.22f),
-                    palette.outline.copy(alpha = 0.28f)
+                    Color.White.copy(alpha = 0.16f),
+                    palette.outline.copy(alpha = 0.24f)
                 )
             } else {
                 listOf(
-                    Color.White.copy(alpha = 0.78f),
-                    palette.outline.copy(alpha = 0.36f)
+                    Color.White.copy(alpha = 0.62f),
+                    palette.outline.copy(alpha = 0.30f)
                 )
             }
         )
@@ -673,50 +543,12 @@ fun Modifier.frostedGlassSurface(
                     style = HazeStyle(
                         tint = frostedTint,
                         blurRadius = blurRadius,
-                        noiseFactor = if (palette.isDark) 0.24f else 0.21f
+                        noiseFactor = if (palette.isDark) 0.08f else 0.04f
                     )
                 )
             } else {
                 m.background(fallbackColor ?: frostedTint)
             }
         }
-        .drawBehind {
-            drawRect(brush = frostWashBrush)
-            drawRect(
-                brush = grainBrush,
-                alpha = if (palette.isDark) 0.20f else 0.16f
-            )
-        }
-        .border(width = 1.dp, brush = rimBrush, shape = shape)
-}
-
-/**
- * Generates a tileable 128x128 monochrome crystalline grain bitmap for sandblasted glass.
- */
-fun createFrostedGrainBrush(isDark: Boolean): ShaderBrush {
-    val size = 128
-    val pixels = IntArray(size * size)
-    val rng = java.util.Random(if (isDark) 4219L else 7919L)
-    for (i in pixels.indices) {
-        val sample = rng.nextInt(256)
-        pixels[i] = when {
-            sample > 188 -> {
-                val a = 24 + (sample - 188) / 2
-                AndroidColor.argb(a.coerceIn(0, 75), 245, 252, 245)
-            }
-            sample < 62 -> {
-                val a = 18 + (62 - sample) / 2
-                AndroidColor.argb(a.coerceIn(0, 65), 8, 16, 8)
-            }
-            else -> AndroidColor.argb(14, 150, 175, 150)
-        }
-    }
-    val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-    return ShaderBrush(
-        ImageShader(
-            image = bmp.asImageBitmap(),
-            tileModeX = TileMode.Repeated,
-            tileModeY = TileMode.Repeated
-        )
-    )
+        .border(width = 0.9.dp, brush = rimBrush, shape = shape)
 }

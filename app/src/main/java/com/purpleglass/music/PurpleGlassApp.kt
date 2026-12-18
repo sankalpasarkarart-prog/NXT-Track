@@ -49,8 +49,8 @@ class PurpleGlassApp : Application() {
         mediaCache = SimpleCache(cacheFolder, evictor, dbProvider)
 
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(18_000)
+            .setReadTimeoutMs(25_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent(null)
             .setDefaultRequestProperties(

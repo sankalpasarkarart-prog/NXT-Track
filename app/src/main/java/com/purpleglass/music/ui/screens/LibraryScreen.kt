@@ -323,7 +323,6 @@ fun LibraryScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     val offlineCount = pl.songs.count { it.isDownloaded }
-                                                    val anyDownloading = pl.songs.any { downloadsInProgress.containsKey(it.id) }
                                                     Text(
                                                         text = if (offlineCount > 0) {
                                                             "${pl.songs.size} songs • $offlineCount offline"

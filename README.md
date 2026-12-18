@@ -31,7 +31,8 @@ Every single line of Kotlin, XML, and Gradle configuration in this app is open s
 - **Beat-Synced Visuals (`BeatAnalyzer`):** Real-time local PCM energy & sub-bass pulse detection driving the beat-reactive `PixelWaveSeekBar` timeline and particle motion in the expanded player.
 - **Lyrics & Offline Support:** Synced & plain lyrics via `LRCLIB` + YouTube Music fallback, offline playlist download/offload vault, and pure-Java local MP3 export & ringtone trimmer (`jump3r` / `Mp3Transcoder`).
 - **100% Local AI Playlist Generator (`LocalPlaylistGenerator`):** Describe a playlist name and vibe (mood, Indian/global languages, artists, tempo) to curate and sequence matching tracks purely on-device.
-- **Home Screen Widget & Lockscreen Media Controls:** `MediaSessionService` background notification controls + `NxtTrackWidgetProvider`.
+- **Digital Assistant Voice Support (`Google Assistant` & `MediaLibraryService`):** Say *"Hey Google, play [song/artist/playlist] on NXT Track"* — handles both `MEDIA_PLAY_FROM_SEARCH` intents and background Media3 `MediaLibrarySession` browse/search/playback resumption.
+- **Home Screen Widget & Lockscreen Media Controls:** `MediaLibraryService` background notification controls + `NxtTrackWidgetProvider`.
 
 ---
 
@@ -67,8 +68,8 @@ Read [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for more detail
 ## How Users Can Download & Install NXT Track
 
 1. Go to the **[Releases](https://github.com/sankalpasarkarart-prog/NXT-Track/releases)** tab on the right side of this GitHub repository.
-2. Under the latest release (**v19.0.0**), expand **Assets** and download **`NXTTrack.apk`**.
-3. *(Optional Security Check)* Verify the APK SHA-256 checksum matches the release notes (`NXTTrack.apk` v19.0.0 SHA-256: `AB9070AF45E5665C45D420182039F3D9583EB579EBE3EE84BFC59F979A5E7A0A`).
+2. Under the latest release (**v21.0.0-beta.1**), expand **Assets** and download **`NXTTrack-v21.0.0-beta.1.apk`** (or **`NXTTrack.apk`**).
+3. *(Optional Security Check)* Verify the APK SHA-256 checksum matches the release notes (`v21.0.0-beta.1` SHA-256: `CDA1E05C8A1A8E0FE14085C2F95C49C8A9B127E283F3716E33822630EEF6EB65`).
 4. Open the downloaded `NXTTrack.apk` on your Android 8.0+ phone and enable **"Install unknown apps"** for your browser/files app if prompted.
 5. Tap **Install**. *(If Google Play Protect asks because the APK is self-signed and distributed outside the Play Store, choose **More details -> Install anyway**, or build directly from source below.)*
 

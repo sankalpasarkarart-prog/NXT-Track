@@ -1,7 +1,10 @@
 package com.purpleglass.music.data
 
+import android.app.SearchManager
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
+import android.provider.MediaStore
 import coil.Coil
 import coil.annotation.ExperimentalCoilApi
 import com.purpleglass.music.data.local.ListeningDayEntity
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
@@ -62,11 +66,11 @@ data class ResolvedPlayback(
 ) {
     fun isStillValid(): Boolean {
         if (!sourceUrlOrPath.startsWith("http", ignoreCase = true)) return true
-        if (System.currentTimeMillis() - resolvedAtMs > TimeUnit.MINUTES.toMillis(20)) return false
+        if (System.currentTimeMillis() - resolvedAtMs > TimeUnit.MINUTES.toMillis(12)) return false
         val expMatch = Regex("[?&]expire=(\\d+)").find(sourceUrlOrPath)?.groupValues?.getOrNull(1)?.toLongOrNull()
         if (expMatch != null) {
             val nowSec = System.currentTimeMillis() / 1000L
-            if (expMatch - nowSec < 600L) return false
+            if (expMatch - nowSec < 900L) return false
         }
         return true
     }
@@ -203,6 +207,104 @@ class MusicRepository(
 
     suspend fun isSongBlacklisted(songId: String): Boolean = withContext(Dispatchers.IO) {
         dao.getSongById(songId)?.isBlacklisted == true
+    }
+
+    /**
+     * Resolves digital assistant voice playback queries (Google Assistant MEDIA_PLAY_FROM_SEARCH /
+     * MediaSession onPlayFromSearch) using structured extras + local library + YouTube Music.
+     */
+    suspend fun resolveAssistantSongs(rawQuery: String?, extras: Bundle? = null): List<Song> = withContext(Dispatchers.IO) {
+        val focus = extras?.getString(MediaStore.EXTRA_MEDIA_FOCUS).orEmpty()
+        val titleHint = extras?.getString(MediaStore.EXTRA_MEDIA_TITLE)?.trim()?.takeIf { it.isNotBlank() }
+        val artistHint = extras?.getString(MediaStore.EXTRA_MEDIA_ARTIST)?.trim()?.takeIf { it.isNotBlank() }
+        val albumHint = extras?.getString(MediaStore.EXTRA_MEDIA_ALBUM)?.trim()?.takeIf { it.isNotBlank() }
+        val playlistHint = extras?.getString("android.intent.extra.playlist")?.trim()?.takeIf { it.isNotBlank() }
+        val extraQuery = extras?.getString(SearchManager.QUERY)?.trim()?.takeIf { it.isNotBlank() }
+
+        val cleanRaw = rawQuery?.trim()?.takeIf { it.isNotBlank() } ?: extraQuery
+        val query = when {
+            titleHint != null && artistHint != null -> "$titleHint $artistHint"
+            titleHint != null -> titleHint
+            albumHint != null && artistHint != null -> "$albumHint $artistHint"
+            artistHint != null -> artistHint
+            cleanRaw != null -> cleanRaw
+            else -> ""
+        }.trim()
+
+        val savedMap = allSavedSongsMap.first()
+        val blacklisted = savedMap.values.filter { it.isBlacklisted }.map { it.id }.toSet()
+        val liked = likedSongs.first().filterNot { it.id in blacklisted }
+        val recent = recentSongs.first().filterNot { it.id in blacklisted }
+        val localPlaylists = playlists.first()
+
+        val qLower = query.lowercase()
+        // 1. Generic "play music" / empty voice command -> resume taste mix / liked / recent
+        if (qLower.isBlank() || qLower in setOf("music", "song", "songs", "some music", "my music", "something")) {
+            val localMix = (liked + recent).distinctBy { it.id }
+            if (localMix.isNotEmpty()) return@withContext localMix
+            val fallback = runCatching {
+                ytMusic.searchSongs("top trending music hits", limit = 15)
+            }.getOrDefault(emptyList()).filterNot { it.id in blacklisted }
+            return@withContext fallback
+        }
+
+        // 2. "Liked songs" / "favorites"
+        if (qLower.contains("liked song") || qLower.contains("my favorite") || qLower == "liked" || qLower == "favorites") {
+            if (liked.isNotEmpty()) return@withContext liked
+        }
+
+        // 3. Playlist intent or matching user playlist name
+        val targetPlName = (playlistHint ?: query).lowercase()
+        if (focus.contains("playlist", ignoreCase = true) || playlistHint != null || qLower.contains("playlist")) {
+            val matchedPl = localPlaylists.firstOrNull { pl ->
+                val pLow = pl.name.lowercase()
+                pLow == targetPlName || targetPlName.contains(pLow) || pLow.contains(targetPlName.removeSuffix("playlist").trim())
+            }
+            if (matchedPl != null) {
+                val plSongs = matchedPl.songs.filterNot { it.id in blacklisted }
+                if (plSongs.isNotEmpty()) return@withContext plSongs
+            }
+        }
+
+        // 4. Local downloaded/liked exact title quick check (works offline too!)
+        val localMatches = (liked + recent + downloadedSongs.first())
+            .distinctBy { it.id }
+            .filterNot { it.id in blacklisted }
+            .filter { song ->
+                val tLow = song.title.lowercase()
+                val aLow = song.artist.lowercase()
+                (titleHint != null && tLow.contains(titleHint.lowercase()) && (artistHint == null || aLow.contains(artistHint.lowercase()))) ||
+                    (tLow == qLower) ||
+                    (tLow.contains(qLower) && qLower.length >= 4)
+            }
+
+        val remote = runCatching {
+            ytMusic.searchSongs(query, limit = 15)
+        }.getOrDefault(emptyList()).filterNot { it.id in blacklisted }
+
+        val combined = (localMatches + remote).distinctBy { it.id }
+        if (combined.isEmpty()) return@withContext emptyList()
+
+        // Rank best match to index 0 so the exact requested track plays first
+        val targetTitle = (titleHint ?: query).lowercase()
+        val targetTokens = targetTitle.split(Regex("\\s+")).filter { it.length >= 2 }
+        val artistLow = artistHint?.lowercase()
+        val scored = combined.mapIndexed { idx, song ->
+            val sTitle = song.title.lowercase()
+            val sArtist = song.artist.lowercase()
+            var score = (combined.size - idx) * 0.25
+            if (sTitle == targetTitle) score += 20.0
+            else if (sTitle.startsWith(targetTitle)) score += 10.0
+            else if (sTitle.contains(targetTitle)) score += 6.0
+            val overlap = targetTokens.count { sTitle.contains(it) || sArtist.contains(it) }
+            score += overlap * 2.2
+            if (artistLow != null && sArtist.contains(artistLow)) score += 9.0
+            if (sTitle.contains("cover") && !qLower.contains("cover")) score -= 4.0
+            if (sTitle.contains("karaoke") && !qLower.contains("karaoke")) score -= 6.0
+            song to score
+        }.sortedByDescending { it.second }.map { it.first }
+
+        scored
     }
 
     suspend fun resolveSongForPlayback(song: Song): Pair<Song, String>? {

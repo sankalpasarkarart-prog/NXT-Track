@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.PixelCopy
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -125,6 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestHelpfulPermissions()
+        handleAssistantIntent(intent)
 
         setContent {
             val isDarkMode by viewModel.isDarkMode.collectAsState()
@@ -283,6 +285,21 @@ class MainActivity : ComponentActivity() {
         }
         if (perms.isNotEmpty()) {
             permissionLauncher.launch(perms.toTypedArray())
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAssistantIntent(intent)
+    }
+
+    private fun handleAssistantIntent(incoming: Intent?) {
+        val action = incoming?.action ?: return
+        if (action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH ||
+            action == "com.google.android.gms.actions.SEARCH_ACTION"
+        ) {
+            viewModel.playFromAssistantIntent(incoming)
         }
     }
 

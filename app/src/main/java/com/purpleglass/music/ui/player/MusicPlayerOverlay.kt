@@ -507,6 +507,7 @@ fun PixelWaveSeekBar(
     val currentCommit by rememberUpdatedState(onSeekCommit)
 
     var wavePhase by remember { mutableFloatStateOf(0f) }
+    var vibePhase by remember { mutableFloatStateOf(0f) }
     var smoothBeatEnergy by remember { mutableFloatStateOf(0f) }
     var smoothBassPulse by remember { mutableFloatStateOf(0f) }
 
@@ -524,17 +525,27 @@ fun PixelWaveSeekBar(
                 val analyzer = PurpleGlassApp.instance.beatAnalyzer
                 val targetEnergy = analyzer.liveBeatEnergy.coerceIn(0f, 1f)
                 val targetBass = analyzer.liveBassPulse.coerceIn(0f, 1f)
-                smoothBeatEnergy = smoothBeatEnergy * 0.78f + targetEnergy * 0.22f
-                smoothBassPulse = smoothBassPulse * 0.72f + targetBass * 0.28f
-                val angularSpeedRadPerSec = (2.4f + smoothBeatEnergy * 4.2f + smoothBassPulse * 2.4f) * PI.toFloat()
-                wavePhase = (wavePhase + angularSpeedRadPerSec * dt) % (2f * PI.toFloat())
+                // Fast attack on beats, crisp decay back to straight baseline
+                smoothBeatEnergy = if (targetEnergy > smoothBeatEnergy) {
+                    smoothBeatEnergy * 0.45f + targetEnergy * 0.55f
+                } else {
+                    smoothBeatEnergy * 0.80f + targetEnergy * 0.20f
+                }
+                smoothBassPulse = if (targetBass > smoothBassPulse) {
+                    smoothBassPulse * 0.35f + targetBass * 0.65f
+                } else {
+                    smoothBassPulse * 0.76f + targetBass * 0.24f
+                }
+                val impact = maxOf(smoothBassPulse, smoothBeatEnergy * 0.85f).coerceIn(0f, 1f)
+                wavePhase = (wavePhase + (2.6f + impact * 5.8f) * PI.toFloat() * dt) % (2f * PI.toFloat())
+                vibePhase = (vibePhase + (22f + impact * 42f) * dt) % (2f * PI.toFloat() * 100f)
             }
         }
     }
 
     val amplitudeFactor by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = tween(320, easing = EaseInOutCubic),
+        animationSpec = tween(260, easing = EaseInOutCubic),
         label = "waveAmp"
     )
 
@@ -571,7 +582,16 @@ fun PixelWaveSeekBar(
             val midY = size.height / 2f
             val totalW = size.width
             val activeEndX = (totalW * fraction.coerceIn(0f, 1f))
-            val strokePx = 3.2.dp.toPx() * (1f + 0.22f * smoothBassPulse * amplitudeFactor)
+
+            // Primarily straight baseline; thresholded smoothstep curve + vibration/shake burst on beats
+            val rawImpact = maxOf(smoothBassPulse, smoothBeatEnergy * 0.85f).coerceIn(0f, 1f)
+            val gated = ((rawImpact - 0.14f) / 0.86f).coerceIn(0f, 1f)
+            val beatReact = (gated * gated * (3f - 2f * gated)) * amplitudeFactor
+
+            val strokePx = 3.2.dp.toPx() * (1f + 0.28f * beatReact)
+            val barShakeY = if (beatReact > 0.02f) 1.25.dp.toPx() * beatReact * sin(vibePhase * 1.37f) else 0f
+            val thumbShakeX = if (beatReact > 0.08f) 1.1.dp.toPx() * beatReact * cos(vibePhase * 1.91f) else 0f
+            val thumbShakeY = if (beatReact > 0.08f) 1.35.dp.toPx() * beatReact * sin(vibePhase * 1.63f) else 0f
 
             if (activeEndX < totalW) {
                 drawLine(
@@ -584,49 +604,68 @@ fun PixelWaveSeekBar(
             }
 
             if (activeEndX > 2f) {
-                val path = Path()
-                val beatDrive = (0.35f * smoothBeatEnergy + 0.65f * smoothBassPulse).coerceIn(0f, 1f)
-                val amp = (2.2.dp.toPx() + 4.3.dp.toPx() * beatDrive) * amplitudeFactor
-                val wavelengthPx = 28.dp.toPx()
-                val step = 3f
+                if (beatReact <= 0.015f) {
+                    // Calm / default state: crisp straight horizontal progress line
+                    drawLine(
+                        color = palette.primary,
+                        start = Offset(0f, midY),
+                        end = Offset(activeEndX, midY),
+                        strokeWidth = 3.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                } else {
+                    // Beat-reactive state: curves dynamically + high-frequency visual vibration & shake
+                    val path = Path()
+                    val curveAmp = 4.9.dp.toPx() * beatReact
+                    val vibeAmp = 1.65.dp.toPx() * beatReact
+                    val wavelengthPx = 34.dp.toPx()
+                    val step = 3f
 
-                var x = 0f
-                var first = true
-                while (x <= activeEndX) {
-                    val envelope = 0.88f + 0.22f * sin((x / totalW) * PI.toFloat() + wavePhase * 0.5f) * smoothBassPulse
-                    val y = midY + amp * envelope * sin((x / wavelengthPx) * 2f * PI.toFloat() - wavePhase)
-                    if (first) {
-                        path.moveTo(x, y)
-                        first = false
-                    } else {
-                        path.lineTo(x, y)
+                    var x = 0f
+                    var first = true
+                    while (x <= activeEndX) {
+                        val normX = (x / activeEndX.coerceAtLeast(1f))
+                        // Arch envelope tapers gently near ends while vibrating across the string
+                        val stringEnvelope = sin(normX * PI.toFloat()).coerceAtLeast(0.25f)
+                        val curveY = curveAmp * stringEnvelope * sin((x / wavelengthPx) * 2f * PI.toFloat() - wavePhase)
+                        val microVibeY = vibeAmp * sin(x * 0.24f + vibePhase)
+                        val y = midY + barShakeY + curveY + microVibeY
+                        if (first) {
+                            path.moveTo(x, y)
+                            first = false
+                        } else {
+                            path.lineTo(x, y)
+                        }
+                        x += step
                     }
-                    x += step
-                }
-                val endY = midY + amp * sin((activeEndX / wavelengthPx) * 2f * PI.toFloat() - wavePhase)
-                path.lineTo(activeEndX, endY)
+                    val endCurveY = curveAmp * 0.25f * sin((activeEndX / wavelengthPx) * 2f * PI.toFloat() - wavePhase)
+                    val endVibeY = vibeAmp * sin(activeEndX * 0.24f + vibePhase)
+                    path.lineTo(activeEndX, midY + barShakeY + endCurveY + endVibeY)
 
-                if (beatDrive > 0.18f && amplitudeFactor > 0.1f) {
+                    if (beatReact > 0.2f) {
+                        drawPath(
+                            path = path,
+                            color = palette.primary.copy(alpha = 0.28f * beatReact),
+                            style = Stroke(width = strokePx + 3.6.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+
                     drawPath(
                         path = path,
-                        color = palette.primary.copy(alpha = 0.24f * beatDrive * amplitudeFactor),
-                        style = Stroke(width = strokePx + 3.5.dp.toPx(), cap = StrokeCap.Round)
+                        color = palette.primary,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
                 }
-
-                drawPath(
-                    path = path,
-                    color = palette.primary,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
             }
 
-            val thumbH = 17.dp.toPx()
-            val thumbW = 4.5.dp.toPx()
+            val thumbH = 17.dp.toPx() + (2.5.dp.toPx() * beatReact)
+            val thumbW = 4.5.dp.toPx() + (0.6.dp.toPx() * beatReact)
+            val thumbX = (activeEndX + thumbShakeX).coerceIn(0f, totalW)
+            val thumbMidY = midY + thumbShakeY
             drawLine(
                 color = palette.primary,
-                start = Offset(activeEndX, midY - thumbH / 2f),
-                end = Offset(activeEndX, midY + thumbH / 2f),
+                start = Offset(thumbX, thumbMidY - thumbH / 2f),
+                end = Offset(thumbX, thumbMidY + thumbH / 2f),
                 strokeWidth = thumbW,
                 cap = StrokeCap.Round
             )

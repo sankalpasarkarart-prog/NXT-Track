@@ -133,6 +133,8 @@ class PlayerController(
     private var recoveryAttempts = 0
     private var lastResolvedExt: String? = null
     private var lastUsedPreferM4a = true
+    private var lastValidPositionMs: Long = 0L
+    private var lastValidSongId: String? = null
 
     init {
         val saved = repository.prefs.loadPlaybackSnapshot()
@@ -146,9 +148,36 @@ class PlayerController(
                 _positionMs.value = saved.positionMs
                 _durationMs.value = saved.durationMs.coerceAtLeast(cleanQueue[safeIdx].durationMs)
                 pendingResumePositionMs = saved.positionMs
+                lastValidPositionMs = saved.positionMs
+                lastValidSongId = cleanQueue[safeIdx].id
                 updateWidget()
             }
         }
+    }
+
+    private fun recordLastValidPosition(songId: String?, posMs: Long) {
+        if (!songId.isNullOrBlank() && posMs > 0L) {
+            lastValidSongId = songId
+            lastValidPositionMs = posMs
+        }
+    }
+
+    private fun resetPositionTracking(songId: String?) {
+        lastValidSongId = songId
+        lastValidPositionMs = 0L
+        pendingResumePositionMs = 0L
+        _positionMs.value = 0L
+    }
+
+    private fun computeResumePositionForCurrentSong(player: ExoPlayer? = activePlayer): Long {
+        val curSong = _currentSong.value ?: return 0L
+        val dur = _durationMs.value.coerceAtLeast(curSong.durationMs)
+        val playerPos = if (player != null && player.currentMediaItem?.mediaId == curSong.id) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else 0L
+        val trackedPos = if (lastValidSongId == curSong.id) lastValidPositionMs else 0L
+        val bestPos = maxOf(playerPos, _positionMs.value.coerceAtLeast(0L), trackedPos)
+        return if (bestPos > 1_200L && (dur <= 0L || bestPos < dur - 2_500L)) bestPos else 0L
     }
 
     private val playerListener = object : Player.Listener {
@@ -182,7 +211,21 @@ class PlayerController(
                     _isBuffering.value = false
                     bufferingStartedAtMs = 0L
                     lastBufferingPosMs = -1L
-                    handleTrackEnded()
+                    val p = activePlayer
+                    val curSong = _currentSong.value
+                    val dur = (p?.duration?.takeIf { it > 0L } ?: _durationMs.value)
+                        .coerceAtLeast(curSong?.durationMs ?: 0L)
+                    val bestPos = computeResumePositionForCurrentSong(p)
+                    if (p != null && curSong != null && dur > 30_000L && bestPos in 4_000L..(dur - 12_000L) && recoveryAttempts < 3) {
+                        // Stream closed early before song actually finished — recover cleanly in-place
+                        recoverStalledOrFailedTrack(
+                            player = p,
+                            failingSong = curSong,
+                            reasonLabel = "Stream ended early"
+                        )
+                    } else {
+                        handleTrackEnded()
+                    }
                 }
                 Player.STATE_IDLE -> {
                     _isBuffering.value = false
@@ -241,7 +284,7 @@ class PlayerController(
             val newSong = list[targetIdx]
             _currentIndex.value = targetIdx
             _currentSong.value = newSong
-            _positionMs.value = 0L
+            resetPositionTracking(newSong.id)
             _durationMs.value = newSong.durationMs
             _isBuffering.value = (activePlayer?.playbackState == Player.STATE_BUFFERING)
             bufferingStartedAtMs = if (_isBuffering.value) System.currentTimeMillis() else 0L
@@ -301,8 +344,7 @@ class PlayerController(
             recoverStalledOrFailedTrack(
                 player = player,
                 failingSong = failingSong,
-                reasonLabel = error.errorCodeName,
-                wasStall = false
+                reasonLabel = error.errorCodeName
             )
         }
     }
@@ -378,11 +420,27 @@ class PlayerController(
         return object : ForwardingPlayer(target) {
             override fun play() {
                 if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
+                val cur = _currentSong.value
+                val resumeAt = computeResumePositionForCurrentSong(target)
+                if (cur != null && (target.playbackState == Player.STATE_IDLE || target.mediaItemCount == 0 || (target.playbackState == Player.STATE_ENDED && resumeAt > 0L))) {
+                    pendingResumePositionMs = resumeAt
+                    playCurrentIndexInternal()
+                    return
+                }
                 super.play()
             }
 
             override fun setPlayWhenReady(playWhenReady: Boolean) {
                 if (playWhenReady && !ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
+                if (playWhenReady) {
+                    val cur = _currentSong.value
+                    val resumeAt = computeResumePositionForCurrentSong(target)
+                    if (cur != null && (target.playbackState == Player.STATE_IDLE || target.mediaItemCount == 0 || (target.playbackState == Player.STATE_ENDED && resumeAt > 0L))) {
+                        pendingResumePositionMs = resumeAt
+                        playCurrentIndexInternal()
+                        return
+                    }
+                }
                 super.setPlayWhenReady(playWhenReady)
             }
         }
@@ -414,11 +472,21 @@ class PlayerController(
         startPositionTicker()
         if (pendingAutoPlayAfterAttach && _currentSong.value != null) {
             pendingAutoPlayAfterAttach = false
+            val resumeAt = computeResumePositionForCurrentSong(primary)
+            if (resumeAt > pendingResumePositionMs) {
+                pendingResumePositionMs = resumeAt
+            }
             playCurrentIndexInternal()
         }
     }
 
     fun detachServicePlayer() {
+        val curPos = computeResumePositionForCurrentSong(activePlayer)
+        if (curPos > 0L) {
+            recordLastValidPosition(_currentSong.value?.id, curPos)
+            pendingResumePositionMs = curPos
+            _positionMs.value = curPos
+        }
         flushPendingListeningMs()
         persistPlaybackState()
         crossfadeJob?.cancel()
@@ -435,6 +503,69 @@ class PlayerController(
         serviceControllerFuture = null
         mediaControllerStarted = false
         positionTickerJob?.cancel()
+    }
+
+    fun playFromAssistantQuery(
+        rawQuery: String?,
+        extras: Bundle? = null,
+        onEmpty: () -> Unit = {}
+    ) {
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
+        scope.launch {
+            _isBuffering.value = true
+            val resolvedSongs = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(12_000L) {
+                    repository.resolveAssistantSongs(rawQuery, extras)
+                }.orEmpty()
+            }
+            if (resolvedSongs.isEmpty()) {
+                _isBuffering.value = false
+                onEmpty()
+                return@launch
+            }
+            playQueue(resolvedSongs, 0)
+        }
+    }
+
+    /**
+     * Synchronizes internal PlayerController state & window MediaItems when a digital assistant
+     * or Android Auto controller injects tracks directly via MediaLibrarySession.Callback.
+     */
+    internal fun prepareExternalQueueFromSession(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        startPositionMs: Long = 0L
+    ): List<MediaItem> {
+        val clean = songs.filterNot { it.isBlacklisted }
+        if (clean.isEmpty()) return emptyList()
+        val safeIdx = startIndex.coerceIn(0, clean.lastIndex)
+        val firstSong = clean[safeIdx]
+
+        cancelActiveCrossfade()
+        pendingPlayJob?.cancel()
+        recoveryJob?.cancel()
+
+        _queue.value = clean
+        _currentIndex.value = safeIdx
+        _currentSong.value = firstSong
+        if (startPositionMs > 1_000L) {
+            lastValidSongId = firstSong.id
+            lastValidPositionMs = startPositionMs
+            _positionMs.value = startPositionMs
+        } else {
+            resetPositionTracking(firstSong.id)
+        }
+        _durationMs.value = firstSong.durationMs
+        crossfadeTriggeredForIndex = -1
+        updateWidget()
+        persistPlaybackState()
+
+        scope.launch(Dispatchers.IO) {
+            repository.markSongPlayed(firstSong)
+        }
+        preloadAdjacentTracks()
+
+        return clean.mapIndexed { idx, s -> buildMediaItem(s, null, idx) }
     }
 
     fun playSong(song: Song, contextQueue: List<Song>? = null) {
@@ -467,8 +598,7 @@ class PlayerController(
         _queue.value = cleanSongs
         _currentIndex.value = safeIdx
         _currentSong.value = cleanSongs[safeIdx]
-        _positionMs.value = 0L
-        pendingResumePositionMs = 0L
+        resetPositionTracking(cleanSongs[safeIdx].id)
         _durationMs.value = cleanSongs[safeIdx].durationMs
         crossfadeTriggeredForIndex = -1
         updateWidget()
@@ -528,8 +658,7 @@ class PlayerController(
         preloadJob?.cancel()
         _currentIndex.value = index
         _currentSong.value = list[index]
-        _positionMs.value = 0L
-        pendingResumePositionMs = 0L
+        resetPositionTracking(list[index].id)
         _durationMs.value = list[index].durationMs
         crossfadeTriggeredForIndex = -1
         playCurrentIndexInternal()
@@ -590,20 +719,35 @@ class PlayerController(
         if (player == null) {
             if (_currentSong.value != null) {
                 if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
+                pendingResumePositionMs = computeResumePositionForCurrentSong(null)
                 pendingAutoPlayAfterAttach = true
                 ensureServiceStarted()
             }
             return
         }
         if (player.isPlaying) {
+            val pos = player.currentPosition.coerceAtLeast(_positionMs.value)
+            recordLastValidPosition(_currentSong.value?.id, pos)
+            pendingResumePositionMs = computeResumePositionForCurrentSong(player)
             flushPendingListeningMs()
             player.pause()
             persistPlaybackState()
         } else {
             if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
             ensureServiceStarted()
-            if ((player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) && _currentSong.value != null) {
+            val cur = _currentSong.value
+            val resumeAt = computeResumePositionForCurrentSong(player)
+            if (cur != null && (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0)) {
+                pendingResumePositionMs = resumeAt
                 playCurrentIndexInternal()
+            } else if (cur != null && player.playbackState == Player.STATE_ENDED) {
+                if (resumeAt > 0L) {
+                    pendingResumePositionMs = resumeAt
+                    playCurrentIndexInternal()
+                } else {
+                    resetPositionTracking(cur.id)
+                    playCurrentIndexInternal()
+                }
             } else {
                 player.play()
             }
@@ -618,6 +762,7 @@ class PlayerController(
         val clamped = positionMs.coerceIn(0L, maxPos.coerceAtLeast(0L))
         seekLockUntilMs = System.currentTimeMillis() + 700L
         _positionMs.value = clamped
+        recordLastValidPosition(_currentSong.value?.id, clamped)
         if (player == null || player.playbackState == Player.STATE_IDLE) {
             pendingResumePositionMs = clamped
         } else {
@@ -845,8 +990,7 @@ class PlayerController(
     private fun recoverStalledOrFailedTrack(
         player: ExoPlayer,
         failingSong: Song?,
-        reasonLabel: String,
-        wasStall: Boolean
+        reasonLabel: String
     ) {
         if (failingSong == null) {
             _isBuffering.value = false
@@ -859,46 +1003,51 @@ class PlayerController(
             recoverySongId = failingSong.id
             recoveryAttempts = 0
         }
-        if (recoveryAttempts >= 2) {
+        val resumePos = computeResumePositionForCurrentSong(player)
+        if (resumePos > 0L) {
+            recordLastValidPosition(failingSong.id, resumePos)
+            pendingResumePositionMs = resumePos
+            _positionMs.value = resumePos
+        }
+
+        if (recoveryAttempts >= 3) {
             _isBuffering.value = false
             _isPlaying.value = false
             bufferingStartedAtMs = 0L
+            persistPlaybackState()
             val nextIdx = computeNextIndex(forceWrap = false)
-            if (nextIdx != null && _queue.value.size > 1) {
+            if (resumePos < 5_000L && nextIdx != null && _queue.value.size > 1) {
                 _errorMessages.tryEmit("Skipped \"${failingSong.title}\" (stream unavailable)")
                 playFromQueueIndex(nextIdx)
             } else {
-                _errorMessages.tryEmit("Unable to play \"${failingSong.title}\": $reasonLabel")
+                _errorMessages.tryEmit("Playback paused — tap Play to resume \"${failingSong.title}\"")
             }
             return
         }
 
         val attempt = ++recoveryAttempts
-        val isSameMedia = player.currentMediaItem?.mediaId == failingSong.id
-        val curPos = if (isSameMedia) player.currentPosition.coerceAtLeast(0L) else 0L
-        val dur = _durationMs.value.coerceAtLeast(failingSong.durationMs)
-        val resumePos = if (isSameMedia && curPos > 2_000L && (dur <= 0L || curPos < dur - 4_000L)) {
-            curPos
-        } else {
-            0L
-        }
         val prevExt = lastResolvedExt
         val nextPreferM4a = !lastUsedPreferM4a
         _isBuffering.value = true
         bufferingStartedAtMs = System.currentTimeMillis()
-        lastBufferingPosMs = curPos
+        lastBufferingPosMs = resumePos
 
         recoveryJob?.cancel()
         recoveryJob = scope.launch {
+            if (attempt == 2) delay(450L) else if (attempt >= 3) delay(1_100L)
             val recovered = withContext(Dispatchers.IO) {
                 repository.invalidatePlaybackCache(failingSong)
                 withTimeoutOrNull(14_000L) {
                     repository.resolvePlaybackSource(
                         song = failingSong,
                         forceRefresh = true,
-                        preferM4a = if (attempt == 1) nextPreferM4a else true,
-                        tryAlternateVideo = (attempt >= 2 || wasStall),
-                        avoidExtension = if (attempt == 1) prevExt else null
+                        preferM4a = when (attempt) {
+                            1 -> lastUsedPreferM4a
+                            2 -> nextPreferM4a
+                            else -> true
+                        },
+                        tryAlternateVideo = (attempt >= 3),
+                        avoidExtension = if (attempt == 2) prevExt else null
                     )
                 }
             }
@@ -908,12 +1057,17 @@ class PlayerController(
                 _isBuffering.value = false
                 _isPlaying.value = false
                 bufferingStartedAtMs = 0L
+                if (resumePos > 0L) {
+                    pendingResumePositionMs = resumePos
+                    _positionMs.value = resumePos
+                }
+                persistPlaybackState()
                 val nextIdx = computeNextIndex(forceWrap = false)
-                if (nextIdx != null && _queue.value.size > 1) {
+                if (resumePos < 5_000L && nextIdx != null && _queue.value.size > 1) {
                     _errorMessages.tryEmit("Skipped \"${failingSong.title}\" (stream unavailable)")
                     playFromQueueIndex(nextIdx)
                 } else {
-                    _errorMessages.tryEmit("Unable to stream \"${failingSong.title}\"")
+                    _errorMessages.tryEmit("Network interrupted — tap Play to continue")
                 }
                 return@launch
             }
@@ -938,9 +1092,10 @@ class PlayerController(
             } finally {
                 isUpdatingTimelineProgrammatically = false
             }
+            pendingResumePositionMs = 0L
             p.prepare()
-            if (resumePos > 1_500L) {
-                seekLockUntilMs = System.currentTimeMillis() + 800L
+            if (resumePos > 1_200L) {
+                seekLockUntilMs = System.currentTimeMillis() + 900L
                 _positionMs.value = resumePos
             }
             p.play()
@@ -1237,7 +1392,7 @@ class PlayerController(
         isCrossfading = false
     }
 
-    private fun buildMediaItem(song: Song, sourceUrlOrPath: String?, queueIndex: Int = -1): MediaItem {
+    internal fun buildMediaItem(song: Song, sourceUrlOrPath: String?, queueIndex: Int = -1): MediaItem {
         val localFile = when {
             !sourceUrlOrPath.isNullOrBlank() && !sourceUrlOrPath.startsWith("http", ignoreCase = true) ->
                 File(sourceUrlOrPath)
@@ -1295,10 +1450,16 @@ class PlayerController(
             while (isActive) {
                 val p = activePlayer
                 if (p != null) {
+                    val curSongId = _currentSong.value?.id
+                    val hasSameItem = p.currentMediaItem?.mediaId == curSongId
+                    val isLiveState = p.playbackState == Player.STATE_READY ||
+                        p.playbackState == Player.STATE_BUFFERING ||
+                        p.isPlaying
                     val pos = p.currentPosition.coerceAtLeast(0L)
                     val dur = p.duration
-                    if (System.currentTimeMillis() >= seekLockUntilMs) {
+                    if (hasSameItem && isLiveState && System.currentTimeMillis() >= seekLockUntilMs) {
                         _positionMs.value = pos
+                        if (pos > 0L) recordLastValidPosition(curSongId, pos)
                     }
                     if (dur > 0L) _durationMs.value = dur
 
@@ -1323,8 +1484,7 @@ class PlayerController(
                                 recoverStalledOrFailedTrack(
                                     player = p,
                                     failingSong = _currentSong.value,
-                                    reasonLabel = "Stream stalled",
-                                    wasStall = true
+                                    reasonLabel = "Stream stalled"
                                 )
                             }
                         }

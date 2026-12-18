@@ -1,7 +1,10 @@
 package com.purpleglass.music.ui
 
 import android.app.Application
+import android.app.SearchManager
+import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.purpleglass.music.PurpleGlassApp
@@ -783,6 +786,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val freed = repository.clearAppCache()
             refreshStorageStats()
             _toastEvents.tryEmit("Cleared cache (${formatBytes(freed)} freed)")
+        }
+    }
+
+    fun playFromAssistantIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH &&
+            action != "com.google.android.gms.actions.SEARCH_ACTION"
+        ) return
+
+        val extras = intent.extras
+        val query = intent.getStringExtra(SearchManager.QUERY)
+            ?: extras?.getString(MediaStore.EXTRA_MEDIA_TITLE)
+            ?: extras?.getString(MediaStore.EXTRA_MEDIA_ARTIST)
+            ?: ""
+
+        if (query.isNotBlank()) {
+            _toastEvents.tryEmit("Assistant playing: \"$query\"")
+        }
+        playerController.playFromAssistantQuery(query, extras) {
+            _toastEvents.tryEmit("No matching tracks found for \"$query\"")
         }
     }
 

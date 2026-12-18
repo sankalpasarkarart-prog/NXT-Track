@@ -66,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val crossfadeEnabled: StateFlow<Boolean> = repository.prefs.crossfadeEnabled
     val crossfadeSeconds: StateFlow<Int> = repository.prefs.crossfadeSeconds
     val backgroundPlayEnabled: StateFlow<Boolean> = repository.prefs.backgroundPlayEnabled
+    val speakerKillSwitchEnabled: StateFlow<Boolean> = repository.prefs.speakerKillSwitchEnabled
     val onboardingCompleted: StateFlow<Boolean> = repository.prefs.onboardingCompleted
     val preferredLanguages: StateFlow<List<String>> = repository.prefs.preferredLanguages
     val preferredArtists: StateFlow<List<String>> = repository.prefs.preferredArtists
@@ -278,6 +279,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
+    private val _shareSongEvents = MutableSharedFlow<Pair<Song, String>>(extraBufferCapacity = 4)
+    val shareSongEvents: SharedFlow<Pair<Song, String>> = _shareSongEvents.asSharedFlow()
+
+    private val _openOriginUrlEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val openOriginUrlEvents: SharedFlow<String> = _openOriginUrlEvents.asSharedFlow()
+
     private var searchJob: Job? = null
     private var suggestJob: Job? = null
     private var lyricsJob: Job? = null
@@ -344,6 +351,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) "Background play keeps music running after closing from Recents"
             else "Playback will stop when app is closed from Recent apps"
         )
+    }
+
+    fun setSpeakerKillSwitchEnabled(enabled: Boolean) {
+        repository.prefs.setSpeakerKillSwitchEnabled(enabled)
+        if (enabled) {
+            playerController.enforceSpeakerKillSwitchNow()
+            _toastEvents.tryEmit("Speaker Kill Switch ON • Bluetooth/TWS required")
+        } else {
+            _toastEvents.tryEmit("Speaker Kill Switch OFF • Phone speaker allowed")
+        }
     }
 
     fun completeOnboarding(name: String, languages: List<String>, artists: List<String>) {
@@ -501,16 +518,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadLyricsFor(song: Song) {
-        if (_lyricsResult.value?.songId == song.id && !_isLoadingLyrics.value) return
+    fun loadLyricsFor(song: Song, forceRefresh: Boolean = false) {
+        if (!forceRefresh && _lyricsResult.value?.songId == song.id && !_isLoadingLyrics.value) return
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _isLoadingLyrics.value = true
             _lyricsResult.value = null
-            val res = runCatching { repository.fetchLyrics(song) }
+            val res = runCatching { repository.fetchLyrics(song, forceRefresh) }
                 .getOrDefault(LyricsResult(songId = song.id))
             _lyricsResult.value = res
             _isLoadingLyrics.value = false
+        }
+    }
+
+    fun shareSong(song: Song) {
+        viewModelScope.launch {
+            val fastUrl = song.effectiveVideoId?.let { "https://www.youtube.com/watch?v=$it" }
+            val url = fastUrl ?: run {
+                _toastEvents.tryEmit("Preparing share link...")
+                repository.resolveOriginUrl(song)
+            }
+            if (url.isNullOrBlank()) {
+                _toastEvents.tryEmit("Could not find origin link for \"${song.title}\"")
+            } else {
+                _shareSongEvents.tryEmit(song to url)
+            }
+        }
+    }
+
+    fun openOriginalSource(song: Song) {
+        viewModelScope.launch {
+            val fastUrl = song.effectiveVideoId?.let { "https://www.youtube.com/watch?v=$it" }
+            val url = fastUrl ?: run {
+                _toastEvents.tryEmit("Locating original source...")
+                repository.resolveOriginUrl(song)
+            }
+            if (url.isNullOrBlank()) {
+                _toastEvents.tryEmit("Original source link unavailable for \"${song.title}\"")
+            } else {
+                _openOriginUrlEvents.tryEmit(url)
+            }
         }
     }
 
@@ -556,7 +603,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.blacklistSong(song)
             playerController.removeSongByIdFromQueue(song.id)
-            _toastEvents.tryEmit("Blacklisted \"${song.title}\"")
+            _toastEvents.tryEmit("Blocked \"${song.title}\"")
             refreshRecommendations()
         }
     }

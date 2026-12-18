@@ -66,6 +66,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -83,8 +84,10 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -112,6 +115,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -175,7 +179,11 @@ import com.purpleglass.music.ui.theme.RubberBandContainer
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
 import com.purpleglass.music.ui.theme.expressiveTouchReactive
+import com.purpleglass.music.ui.theme.frostedGlassSurface
 import com.purpleglass.music.util.Haptics
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -194,6 +202,7 @@ fun MiniPlayerBar(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
+    hazeState: HazeState? = null,
     isHiddenForMorph: Boolean = false,
     alphaProvider: () -> Float = { if (isHiddenForMorph) 0f else 1f },
     activeOutput: AudioOutputOption? = null,
@@ -230,11 +239,7 @@ fun MiniPlayerBar(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = shape,
-            color = if (palette.isDark) palette.surfaceHigh else palette.surfaceLowest,
-            tonalElevation = 0.dp,
-            shadowElevation = if (palette.isDark) 6.dp else 3.dp,
+        Box(
             modifier = Modifier
                 .widthIn(max = 500.dp)
                 .fillMaxWidth()
@@ -248,6 +253,20 @@ fun MiniPlayerBar(
                     translationX = dragX.value
                     rotationZ = (dragX.value / maxSwipePx) * 2.2f
                 }
+                .shadow(
+                    elevation = if (palette.isDark) 8.dp else 4.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = 0.25f),
+                    spotColor = Color.Black.copy(alpha = 0.25f)
+                )
+                .frostedGlassSurface(
+                    shape = shape,
+                    hazeState = hazeState,
+                    blurRadius = 32.dp,
+                    darkAlpha = 0.60f,
+                    lightAlpha = 0.68f,
+                    fallbackColor = if (palette.isDark) palette.surfaceHigh.copy(alpha = 0.92f) else palette.surfaceLowest.copy(alpha = 0.92f)
+                )
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
                     val longPressMs = 410L
@@ -651,6 +670,9 @@ fun ExpandedMusicPlayerOverlay(
     onDownloadOrRemove: (Song) -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onOpenRingtone: (Song) -> Unit,
+    onShareSong: (Song) -> Unit = {},
+    onOpenOriginalSource: (Song) -> Unit = {},
+    onRetryLyrics: (Song) -> Unit = {},
     onSelectSleepTimer: (SleepTimerOption?) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
@@ -918,6 +940,8 @@ fun ExpandedMusicPlayerOverlay(
                 }
             }
 
+            val playerBgHazeState = remember { HazeState() }
+
             // Pure Skia hardware-accelerated backdrop scrim + morphing container (ZERO HWUI Outline shadow/stencil stalls!)
             Box(
                 modifier = Modifier
@@ -993,6 +1017,51 @@ fun ExpandedMusicPlayerOverlay(
                         }
                     }
             ) {
+                // Soft atmospheric blurred artwork & color aura behind player controls (Haze source)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .haze(
+                            state = playerBgHazeState,
+                            style = HazeDefaults.style(backgroundColor = palette.background)
+                        )
+                        .graphicsLayer {
+                            val t = morphProgress.value.coerceIn(0f, 1f)
+                            alpha = ((t - 0.35f) / 0.55f).coerceIn(0f, 1f)
+                        }
+                        .drawBehind {
+                            val auraAlpha = if (palette.isDark) 0.34f else 0.26f
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(animParticle1.copy(alpha = auraAlpha), Color.Transparent),
+                                    center = Offset(size.width * 0.22f, size.height * 0.28f),
+                                    radius = size.maxDimension * 0.72f
+                                )
+                            )
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(animParticle2.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
+                                    center = Offset(size.width * 0.82f, size.height * 0.62f),
+                                    radius = size.maxDimension * 0.68f
+                                )
+                            )
+                        }
+                ) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        ArtworkImage(
+                            url = song.thumbnailUrl,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .blur(58.dp)
+                                .graphicsLayer {
+                                    alpha = if (palette.isDark) 0.22f else 0.16f
+                                    scaleX = 1.25f
+                                    scaleY = 1.25f
+                                },
+                            cornerRadius = 0.dp
+                        )
+                    }
+                }
                 // Pre-warmed mini-bar ghost row anchored to startBarRect, fading cleanly on GPU
                 Box(
                     modifier = Modifier
@@ -1052,12 +1121,19 @@ fun ExpandedMusicPlayerOverlay(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ExpressiveSurface(
-                                shape = RoundedCornerShape(16.dp),
-                                containerColor = palette.surface,
-                                onClick = {
-                                    if (isLyricsOpen) onToggleLyrics(false) else onCollapse()
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .frostedGlassSurface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        hazeState = playerBgHazeState,
+                                        blurRadius = 24.dp,
+                                        darkAlpha = 0.45f,
+                                        lightAlpha = 0.55f,
+                                        fallbackColor = palette.surface.copy(alpha = 0.85f)
+                                    )
+                                    .expressiveTouchReactive {
+                                        if (isLyricsOpen) onToggleLyrics(false) else onCollapse()
+                                    }
                             ) {
                                 Box(modifier = Modifier.padding(8.dp)) {
                                     Icon(
@@ -1091,18 +1167,55 @@ fun ExpandedMusicPlayerOverlay(
                                 }
                             }
 
-                            ExpressiveSurface(
-                                shape = RoundedCornerShape(16.dp),
-                                containerColor = palette.surface,
-                                onClick = { onAddToPlaylist(song) }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(modifier = Modifier.padding(8.dp)) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                        contentDescription = "Add to playlist",
-                                        tint = palette.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .frostedGlassSurface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            hazeState = playerBgHazeState,
+                                            blurRadius = 24.dp,
+                                            darkAlpha = 0.45f,
+                                            lightAlpha = 0.55f,
+                                            fallbackColor = palette.surface.copy(alpha = 0.85f)
+                                        )
+                                        .expressiveTouchReactive {
+                                            Haptics.tick(context, view, strong = false)
+                                            onShareSong(song)
+                                        }
+                                ) {
+                                    Box(modifier = Modifier.padding(8.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = "Share track",
+                                            tint = palette.textPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .frostedGlassSurface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            hazeState = playerBgHazeState,
+                                            blurRadius = 24.dp,
+                                            darkAlpha = 0.45f,
+                                            lightAlpha = 0.55f,
+                                            fallbackColor = palette.surface.copy(alpha = 0.85f)
+                                        )
+                                        .expressiveTouchReactive { onAddToPlaylist(song) }
+                                ) {
+                                    Box(modifier = Modifier.padding(8.dp)) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                            contentDescription = "Add to playlist",
+                                            tint = palette.primary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1136,7 +1249,9 @@ fun ExpandedMusicPlayerOverlay(
                                     lyricsResult = lyricsState,
                                     isLoading = isLoadingLyrics,
                                     positionMs = positionMs,
+                                    hazeState = playerBgHazeState,
                                     onSeek = onSeek,
+                                    onRetryLyrics = { onRetryLyrics(song) },
                                     onCloseLyrics = { onToggleLyrics(false) },
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1233,8 +1348,10 @@ fun ExpandedMusicPlayerOverlay(
                                             onOpenRingtone = onOpenRingtone,
                                             activeOutput = activeOutput,
                                             eqEnabled = eqEnabled,
+                                            hazeState = playerBgHazeState,
                                             onOpenOutputPicker = onOpenOutputPicker,
-                                            onOpenEqualizer = onOpenEqualizer
+                                            onOpenEqualizer = onOpenEqualizer,
+                                            onOpenOriginalSource = { onOpenOriginalSource(song) }
                                         )
                                     }
                                 }
@@ -1322,8 +1439,10 @@ fun ExpandedMusicPlayerOverlay(
                                         onOpenRingtone = onOpenRingtone,
                                         activeOutput = activeOutput,
                                         eqEnabled = eqEnabled,
+                                        hazeState = playerBgHazeState,
                                         onOpenOutputPicker = onOpenOutputPicker,
-                                        onOpenEqualizer = onOpenEqualizer
+                                        onOpenEqualizer = onOpenEqualizer,
+                                        onOpenOriginalSource = { onOpenOriginalSource(song) }
                                     )
                                 }
                             }
@@ -1612,8 +1731,10 @@ private fun PlayerControlsBlock(
     onOpenRingtone: (Song) -> Unit,
     activeOutput: AudioOutputOption? = null,
     eqEnabled: Boolean = false,
+    hazeState: HazeState? = null,
     onOpenOutputPicker: () -> Unit = {},
-    onOpenEqualizer: () -> Unit = {}
+    onOpenEqualizer: () -> Unit = {},
+    onOpenOriginalSource: () -> Unit = {}
 ) {
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
@@ -1749,15 +1870,22 @@ private fun PlayerControlsBlock(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Lyrics + Audio Output Switcher side by side
+        // Lyrics + Audio Output Switcher side by side (frosted glass pills)
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ExpressiveSurface(
-                shape = RoundedCornerShape(22.dp),
-                containerColor = palette.secondaryContainer,
-                onClick = onOpenLyrics
+            Box(
+                modifier = Modifier
+                    .frostedGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        hazeState = hazeState,
+                        blurRadius = 24.dp,
+                        darkAlpha = 0.48f,
+                        lightAlpha = 0.60f,
+                        fallbackColor = palette.secondaryContainer
+                    )
+                    .expressiveTouchReactive(onClick = onOpenLyrics)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
@@ -1787,13 +1915,20 @@ private fun PlayerControlsBlock(
             } else {
                 activeOutput?.name ?: "Audio"
             }
-            ExpressiveSurface(
-                shape = RoundedCornerShape(22.dp),
-                containerColor = if (isExternal) palette.primaryContainer else palette.secondaryContainer,
-                onClick = {
-                    Haptics.tick(context, view, strong = false)
-                    onOpenOutputPicker()
-                }
+            Box(
+                modifier = Modifier
+                    .frostedGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        hazeState = hazeState,
+                        blurRadius = 24.dp,
+                        darkAlpha = if (isExternal) 0.62f else 0.48f,
+                        lightAlpha = if (isExternal) 0.72f else 0.60f,
+                        fallbackColor = if (isExternal) palette.primaryContainer else palette.secondaryContainer
+                    )
+                    .expressiveTouchReactive {
+                        Haptics.tick(context, view, strong = false)
+                        onOpenOutputPicker()
+                    }
             ) {
                 Row(
                     modifier = Modifier
@@ -1804,13 +1939,13 @@ private fun PlayerControlsBlock(
                     Icon(
                         imageVector = outputDeviceIcon(outKind),
                         contentDescription = "Audio Output",
-                        tint = if (isExternal) palette.onPrimaryContainer else palette.onSecondaryContainer,
+                        tint = if (isExternal) palette.primary else palette.onSecondaryContainer,
                         modifier = Modifier.size(17.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = outLabel,
-                        color = if (isExternal) palette.onPrimaryContainer else palette.onSecondaryContainer,
+                        color = if (isExternal) palette.primary else palette.onSecondaryContainer,
                         fontFamily = SatoshiFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
@@ -1819,14 +1954,49 @@ private fun PlayerControlsBlock(
                     )
                 }
             }
+
+            Box(
+                modifier = Modifier
+                    .frostedGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        hazeState = hazeState,
+                        blurRadius = 24.dp,
+                        darkAlpha = 0.48f,
+                        lightAlpha = 0.60f,
+                        fallbackColor = palette.secondaryContainer
+                    )
+                    .expressiveTouchReactive {
+                        Haptics.tick(context, view, strong = false)
+                        onOpenOriginalSource()
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Open Original Video",
+                        tint = palette.onSecondaryContainer,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        ExpressiveSurface(
-            shape = RoundedCornerShape(36.dp),
-            containerColor = palette.surface,
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .frostedGlassSurface(
+                    shape = RoundedCornerShape(36.dp),
+                    hazeState = hazeState,
+                    blurRadius = 28.dp,
+                    darkAlpha = 0.52f,
+                    lightAlpha = 0.64f,
+                    fallbackColor = palette.surface
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -1886,7 +2056,9 @@ private fun LyricsPageContent(
     lyricsResult: LyricsResult?,
     isLoading: Boolean,
     positionMs: Long,
+    hazeState: HazeState? = null,
     onSeek: (Long) -> Unit,
+    onRetryLyrics: () -> Unit = {},
     onCloseLyrics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1912,11 +2084,17 @@ private fun LyricsPageContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val subLine = if (lyricsResult != null && lyricsResult.isAvailable && lyricsResult.source.isNotBlank()) {
+                    val syncTag = if (lyricsResult.syncedLines.isNotEmpty()) "Synced" else "Lyrics"
+                    "${song.artist} • $syncTag (${lyricsResult.source})"
+                } else {
+                    song.artist
+                }
                 Text(
-                    text = song.artist,
+                    text = subLine,
                     color = palette.textSecondary,
                     fontFamily = SfProFontFamily,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1926,12 +2104,18 @@ private fun LyricsPageContent(
             }
         }
 
-        ExpressiveSurface(
-            shape = RoundedCornerShape(26.dp),
-            containerColor = palette.surface,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .frostedGlassSurface(
+                    shape = RoundedCornerShape(26.dp),
+                    hazeState = hazeState,
+                    blurRadius = 30.dp,
+                    darkAlpha = 0.54f,
+                    lightAlpha = 0.66f,
+                    fallbackColor = palette.surface
+                )
         ) {
             when {
                 isLoading -> {
@@ -1957,6 +2141,32 @@ private fun LyricsPageContent(
                                 fontWeight = FontWeight.Medium,
                                 textAlign = TextAlign.Center
                             )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            ExpressiveSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = palette.primaryContainer,
+                                onClick = onRetryLyrics
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Retry",
+                                        tint = palette.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Retry Search",
+                                        color = palette.onPrimaryContainer,
+                                        fontFamily = SfProFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2147,8 +2357,9 @@ fun QueueBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -2425,8 +2636,9 @@ fun SleepTimerBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -2580,7 +2792,9 @@ fun MiniPlayerOptionsSheet(
     onOpenQueue: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenTimer: () -> Unit,
-    onOpenRingtone: () -> Unit
+    onOpenRingtone: () -> Unit,
+    onShareSong: () -> Unit = {},
+    onOpenOriginalSource: () -> Unit = {}
 ) {
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
@@ -2588,8 +2802,9 @@ fun MiniPlayerOptionsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -2712,6 +2927,29 @@ fun MiniPlayerOptionsSheet(
                     label = "Ringtone",
                     active = false,
                     onClick = { Haptics.tick(context, view, strong = false); onDismiss(); onOpenRingtone() },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Row 4: Share Link • Open Original Source
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MiniOptionTile(
+                    icon = Icons.Rounded.Share,
+                    label = "Share Link",
+                    active = false,
+                    onClick = { Haptics.tick(context, view, strong = false); onDismiss(); onShareSong() },
+                    modifier = Modifier.weight(1f)
+                )
+                MiniOptionTile(
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    label = if (song.effectiveVideoId != null) "YouTube Video" else "Original Source",
+                    active = false,
+                    onClick = { Haptics.tick(context, view, strong = false); onDismiss(); onOpenOriginalSource() },
                     modifier = Modifier.weight(1f)
                 )
             }

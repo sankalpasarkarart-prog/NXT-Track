@@ -49,17 +49,15 @@ class PurpleGlassApp : Application() {
         mediaCache = SimpleCache(cacheFolder, evictor, dbProvider)
 
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
+            .setUserAgent(null)
             .setDefaultRequestProperties(
                 mapOf(
-                    "Origin" to "https://www.youtube.com",
-                    "Referer" to "https://www.youtube.com/",
                     "Accept-Language" to "en-US,en;q=0.9"
                 )
             )
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 
         val upstreamFactory = DefaultDataSource.Factory(this, httpFactory)
         cacheDataSourceFactory = CacheDataSource.Factory()

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
@@ -103,8 +105,13 @@ class PlayerController(
     private val _shutdownEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val shutdownEvent: SharedFlow<Unit> = _shutdownEvent.asSharedFlow()
 
+    private val _speakerKillSwitchBlocked = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val speakerKillSwitchBlocked: SharedFlow<Unit> = _speakerKillSwitchBlocked.asSharedFlow()
+
     private var pendingPlayJob: Job? = null
     private var preloadJob: Job? = null
+    private var radioJob: Job? = null
+    private var upcomingRadioJob: Job? = null
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var crossfadeJob: Job? = null
@@ -119,6 +126,8 @@ class PlayerController(
     private var lastPersistTickMs = 0L
     private var lastStatTickMs = 0L
     private var pendingStatMs = 0L
+    private var bufferingStartedAtMs = 0L
+    private var lastBufferingPosMs = -1L
     private var recoveryJob: Job? = null
     private var recoverySongId: String? = null
     private var recoveryAttempts = 0
@@ -154,20 +163,42 @@ class PlayerController(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (isCrossfading) return
             when (playbackState) {
-                Player.STATE_BUFFERING -> _isBuffering.value = true
+                Player.STATE_BUFFERING -> {
+                    _isBuffering.value = true
+                    if (bufferingStartedAtMs == 0L) {
+                        bufferingStartedAtMs = System.currentTimeMillis()
+                        lastBufferingPosMs = activePlayer?.currentPosition ?: -1L
+                    }
+                }
                 Player.STATE_READY -> {
                     _isBuffering.value = false
+                    bufferingStartedAtMs = 0L
+                    lastBufferingPosMs = -1L
                     recoveryAttempts = 0
                     val dur = activePlayer?.duration ?: 0L
                     if (dur > 0L) _durationMs.value = dur
                 }
                 Player.STATE_ENDED -> {
                     _isBuffering.value = false
+                    bufferingStartedAtMs = 0L
+                    lastBufferingPosMs = -1L
                     handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
                     _isBuffering.value = false
+                    bufferingStartedAtMs = 0L
+                    lastBufferingPosMs = -1L
                 }
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) {
+                if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) {
+                    activePlayer?.pause()
+                }
+            } else {
+                bufferingStartedAtMs = 0L
             }
         }
 
@@ -212,24 +243,32 @@ class PlayerController(
             _currentSong.value = newSong
             _positionMs.value = 0L
             _durationMs.value = newSong.durationMs
+            _isBuffering.value = (activePlayer?.playbackState == Player.STATE_BUFFERING)
+            bufferingStartedAtMs = if (_isBuffering.value) System.currentTimeMillis() else 0L
+            lastBufferingPosMs = -1L
+            recoverySongId = newSong.id
+            recoveryAttempts = 0
             crossfadeTriggeredForIndex = -1
             updateWidget()
             persistPlaybackState()
             scope.launch(Dispatchers.IO) {
                 repository.markSongPlayed(newSong)
             }
-            preloadAdjacentTracks()
 
-            // Keep ExoPlayer timeline populated with Prev and Next windows without interrupting playback
-            val player = activePlayer ?: return
-            if (list.size > 1) {
+            // Keep ExoPlayer timeline populated without wrapping to index 0 when repeat is OFF
+            val player = activePlayer
+            if (player != null && list.size > 1) {
                 val wIdx = player.currentMediaItemIndex
                 val count = player.mediaItemCount
                 if (wIdx >= count - 1) {
-                    val nextIdx = computeNextIndexFrom(targetIdx, forceWrap = true) ?: ((targetIdx + 1) % list.size)
-                    player.addMediaItem(buildMediaItem(list[nextIdx], null, nextIdx))
-                    if (player.mediaItemCount > 5) {
-                        player.removeMediaItem(0)
+                    val nextIdx = computeNextIndexFrom(targetIdx, forceWrap = false)
+                    if (nextIdx != null) {
+                        player.addMediaItem(buildMediaItem(list[nextIdx], null, nextIdx))
+                        if (player.mediaItemCount > 5) {
+                            player.removeMediaItem(0)
+                        }
+                    } else {
+                        ensureUpcomingRadioTracks()
                     }
                 } else if (wIdx == 0) {
                     val prevIdx = if (targetIdx > 0) targetIdx - 1 else list.lastIndex
@@ -238,7 +277,10 @@ class PlayerController(
                         player.removeMediaItem(player.mediaItemCount - 1)
                     }
                 }
+            } else if (list.size <= 1 || (_repeatMode.value == RepeatMode.OFF && !_shuffleEnabled.value && targetIdx >= list.lastIndex - 1)) {
+                ensureUpcomingRadioTracks()
             }
+            preloadAdjacentTracks()
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -256,71 +298,12 @@ class PlayerController(
                 _errorMessages.tryEmit("Playback issue: ${error.localizedMessage ?: "Stream unavailable"}")
                 return
             }
-
-            if (recoverySongId != failingSong.id) {
-                recoverySongId = failingSong.id
-                recoveryAttempts = 0
-            }
-            if (recoveryAttempts >= 2) {
-                _isBuffering.value = false
-                _isPlaying.value = false
-                _errorMessages.tryEmit("Unable to play \"${failingSong.title}\": ${error.errorCodeName}")
-                return
-            }
-
-            val attempt = ++recoveryAttempts
-            val resumePos = player.currentPosition.coerceAtLeast(_positionMs.value).coerceAtLeast(0L)
-            val prevExt = lastResolvedExt
-            val nextPreferM4a = !lastUsedPreferM4a
-            _isBuffering.value = true
-
-            recoveryJob?.cancel()
-            recoveryJob = scope.launch {
-                val recovered = withContext(Dispatchers.IO) {
-                    repository.invalidatePlaybackCache(failingSong)
-                    repository.resolvePlaybackSource(
-                        song = failingSong,
-                        forceRefresh = true,
-                        preferM4a = if (attempt == 1) nextPreferM4a else true,
-                        tryAlternateVideo = (attempt >= 2),
-                        avoidExtension = if (attempt == 1) prevExt else null
-                    )
-                }
-
-                if (recovered == null) {
-                    _isBuffering.value = false
-                    _isPlaying.value = false
-                    _errorMessages.tryEmit("Unable to stream \"${failingSong.title}\"")
-                    return@launch
-                }
-
-                lastResolvedExt = recovered.extension
-                lastUsedPreferM4a = recovered.extension.equals("m4a", ignoreCase = true)
-                val updatedSong = recovered.song
-                _currentSong.value = updatedSong
-                _queue.value = _queue.value.map { if (it.id == updatedSong.id) updatedSong else it }
-                updateWidget()
-
-                val p = activePlayer ?: return@launch
-                val curIdx = _currentIndex.value
-                val (windowItems, startWindowIdx) = buildWindowForIndex(curIdx, updatedSong, recovered.sourceUrlOrPath)
-                isUpdatingTimelineProgrammatically = true
-                try {
-                    p.setMediaItems(
-                        windowItems,
-                        startWindowIdx,
-                        if (resumePos > 1_500L) resumePos else 0L
-                    )
-                } finally {
-                    isUpdatingTimelineProgrammatically = false
-                }
-                p.prepare()
-                if (resumePos > 1_500L) {
-                    seekLockUntilMs = System.currentTimeMillis() + 800L
-                    _positionMs.value = resumePos
-                }
-                p.play()
-            }
+            recoverStalledOrFailedTrack(
+                player = player,
+                failingSong = failingSong,
+                reasonLabel = error.errorCodeName,
+                wasStall = false
+            )
         }
     }
 
@@ -355,6 +338,56 @@ class PlayerController(
             ?: _queue.value.firstOrNull { it.id == songId }
     }
 
+    fun ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked: Boolean = true): Boolean {
+        if (!repository.prefs.speakerKillSwitchEnabled.value) return true
+        if (audioOutputManager.hasConnectedBluetoothDevice()) return true
+
+        pendingPlayJob?.cancel()
+        cancelActiveCrossfade()
+        activePlayer?.pause()
+        standbyPlayer?.pause()
+        _isBuffering.value = false
+        _isPlaying.value = false
+        bufferingStartedAtMs = 0L
+        updateWidget()
+        if (notifyIfBlocked) {
+            if (_speakerKillSwitchBlocked.subscriptionCount.value > 0) {
+                _speakerKillSwitchBlocked.tryEmit(Unit)
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Please turn off Speaker Kill Switch in Settings or connect Bluetooth",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        return false
+    }
+
+    fun enforceSpeakerKillSwitchNow() {
+        val p = activePlayer
+        val wasTryingToPlay = p?.isPlaying == true || p?.playWhenReady == true || pendingPlayJob?.isActive == true || isCrossfading
+        if (wasTryingToPlay) {
+            ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)
+        }
+    }
+
+    fun wrapSessionPlayer(target: ExoPlayer): Player {
+        return object : ForwardingPlayer(target) {
+            override fun play() {
+                if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
+                super.play()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady && !ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
+                super.setPlayWhenReady(playWhenReady)
+            }
+        }
+    }
+
     fun attachServicePlayers(
         service: MusicPlaybackService,
         primary: ExoPlayer,
@@ -371,6 +404,13 @@ class PlayerController(
             activePlayer?.setPreferredAudioDevice(deviceInfo)
             standbyPlayer?.setPreferredAudioDevice(deviceInfo)
         }
+        audioOutputManager.setBluetoothStateListener { btConnected ->
+            if (!btConnected && repository.prefs.speakerKillSwitchEnabled.value) {
+                scope.launch {
+                    enforceSpeakerKillSwitchNow()
+                }
+            }
+        }
         startPositionTicker()
         if (pendingAutoPlayAfterAttach && _currentSong.value != null) {
             pendingAutoPlayAfterAttach = false
@@ -383,6 +423,9 @@ class PlayerController(
         persistPlaybackState()
         crossfadeJob?.cancel()
         preloadJob?.cancel()
+        radioJob?.cancel()
+        upcomingRadioJob?.cancel()
+        recoveryJob?.cancel()
         activePlayer?.removeListener(playerListener)
         activePlayer = null
         standbyPlayer = null
@@ -395,9 +438,10 @@ class PlayerController(
     }
 
     fun playSong(song: Song, contextQueue: List<Song>? = null) {
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
         scope.launch {
             if (withContext(Dispatchers.IO) { repository.isSongBlacklisted(song.id) }) {
-                _errorMessages.tryEmit("\"${song.title}\" is blacklisted")
+                _errorMessages.tryEmit("\"${song.title}\" is blocked")
                 return@launch
             }
             val filteredContext = contextQueue
@@ -414,6 +458,7 @@ class PlayerController(
     }
 
     fun playQueue(songs: List<Song>, startIndex: Int = 0) {
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
         val cleanSongs = songs.filterNot { it.isBlacklisted }
         if (cleanSongs.isEmpty()) return
         cancelActiveCrossfade()
@@ -476,9 +521,11 @@ class PlayerController(
     }
 
     fun playFromQueueIndex(index: Int) {
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
         val list = _queue.value
         if (index !in list.indices) return
         cancelActiveCrossfade()
+        preloadJob?.cancel()
         _currentIndex.value = index
         _currentSong.value = list[index]
         _positionMs.value = 0L
@@ -542,6 +589,7 @@ class PlayerController(
         val player = activePlayer
         if (player == null) {
             if (_currentSong.value != null) {
+                if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
                 pendingAutoPlayAfterAttach = true
                 ensureServiceStarted()
             }
@@ -552,8 +600,9 @@ class PlayerController(
             player.pause()
             persistPlaybackState()
         } else {
+            if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
             ensureServiceStarted()
-            if (player.playbackState == Player.STATE_IDLE && _currentSong.value != null) {
+            if ((player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) && _currentSong.value != null) {
                 playCurrentIndexInternal()
             } else {
                 player.play()
@@ -703,31 +752,198 @@ class PlayerController(
     }
 
     private fun continueWithTasteRadio() {
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = false)) return
         val current = _currentSong.value ?: return
-        scope.launch {
+        radioJob?.cancel()
+        radioJob = scope.launch {
             _isBuffering.value = true
-            val related = withContext(Dispatchers.IO) {
-                repository.getUpNextRadio(current)
-                    .filterNot { candidate ->
+            try {
+                val related = withContext(Dispatchers.IO) {
+                    val primary = withTimeoutOrNull(10_000L) {
+                        repository.getUpNextRadio(current)
+                    }.orEmpty().filterNot { candidate ->
                         candidate.id == current.id || repository.isSongBlacklisted(candidate.id)
                     }
+                    if (primary.isNotEmpty()) {
+                        primary
+                    } else {
+                        withTimeoutOrNull(10_000L) {
+                            repository.searchFallbackRadio(current)
+                        }.orEmpty().filterNot { candidate ->
+                            candidate.id == current.id || repository.isSongBlacklisted(candidate.id)
+                        }
+                    }
+                }
+                if (!isActive) return@launch
+                if (related.isNotEmpty()) {
+                    val curList = _queue.value.toMutableList()
+                    val existingIds = curList.map { it.id }.toSet()
+                    val additions = related.filterNot { it.id in existingIds }
+                        .ifEmpty { related.filter { it.id != current.id } }
+                    if (additions.isNotEmpty()) {
+                        val newStartIdx = curList.size
+                        curList.addAll(additions.take(15))
+                        _queue.value = curList
+                        playFromQueueIndex(newStartIdx)
+                        return@launch
+                    }
+                }
+                _isBuffering.value = false
+                _isPlaying.value = false
+                activePlayer?.pause()
+                updateWidget()
+            } catch (t: Throwable) {
+                _isBuffering.value = false
+                _isPlaying.value = false
+                updateWidget()
             }
-            if (related.isNotEmpty()) {
-                val curList = _queue.value.toMutableList()
-                val existingIds = curList.map { it.id }.toSet()
-                val additions = related.filterNot { it.id in existingIds }
-                if (additions.isNotEmpty()) {
-                    val newStartIdx = curList.size
-                    curList.addAll(additions)
-                    _queue.value = curList
-                    playFromQueueIndex(newStartIdx)
-                    return@launch
+        }
+    }
+
+    private fun ensureUpcomingRadioTracks() {
+        val current = _currentSong.value ?: return
+        if (_repeatMode.value != RepeatMode.OFF || _shuffleEnabled.value) return
+        val list = _queue.value
+        if (list.isEmpty() || _currentIndex.value < list.lastIndex) return
+        if (upcomingRadioJob?.isActive == true) return
+
+        upcomingRadioJob = scope.launch {
+            val radio = withContext(Dispatchers.IO) {
+                val primary = withTimeoutOrNull(10_000L) {
+                    repository.getUpNextRadio(current)
+                }.orEmpty().filterNot {
+                    it.id == current.id || repository.isSongBlacklisted(it.id)
+                }
+                if (primary.isNotEmpty()) primary
+                else withTimeoutOrNull(10_000L) {
+                    repository.searchFallbackRadio(current)
+                }.orEmpty().filterNot {
+                    it.id == current.id || repository.isSongBlacklisted(it.id)
                 }
             }
+            if (!isActive || radio.isEmpty()) return@launch
+            val curList = _queue.value
+            val existingIds = curList.map { it.id }.toSet()
+            val additions = radio.filterNot { it.id in existingIds }.take(15)
+            if (additions.isEmpty()) return@launch
+
+            val insertStartIdx = curList.size
+            val updatedList = curList + additions
+            _queue.value = updatedList
+
+            val active = activePlayer
+            if (active != null && _currentIndex.value == insertStartIdx - 1 && active.mediaItemCount > 0) {
+                val curWindowIdx = active.currentMediaItemIndex
+                if (curWindowIdx >= active.mediaItemCount - 1) {
+                    active.addMediaItem(buildMediaItem(updatedList[insertStartIdx], null, insertStartIdx))
+                }
+            }
+            preloadAdjacentTracks()
+        }
+    }
+
+    private fun recoverStalledOrFailedTrack(
+        player: ExoPlayer,
+        failingSong: Song?,
+        reasonLabel: String,
+        wasStall: Boolean
+    ) {
+        if (failingSong == null) {
+            _isBuffering.value = false
+            _errorMessages.tryEmit("Playback issue: $reasonLabel")
+            return
+        }
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = false)) return
+
+        if (recoverySongId != failingSong.id) {
+            recoverySongId = failingSong.id
+            recoveryAttempts = 0
+        }
+        if (recoveryAttempts >= 2) {
             _isBuffering.value = false
             _isPlaying.value = false
-            activePlayer?.pause()
+            bufferingStartedAtMs = 0L
+            val nextIdx = computeNextIndex(forceWrap = false)
+            if (nextIdx != null && _queue.value.size > 1) {
+                _errorMessages.tryEmit("Skipped \"${failingSong.title}\" (stream unavailable)")
+                playFromQueueIndex(nextIdx)
+            } else {
+                _errorMessages.tryEmit("Unable to play \"${failingSong.title}\": $reasonLabel")
+            }
+            return
+        }
+
+        val attempt = ++recoveryAttempts
+        val isSameMedia = player.currentMediaItem?.mediaId == failingSong.id
+        val curPos = if (isSameMedia) player.currentPosition.coerceAtLeast(0L) else 0L
+        val dur = _durationMs.value.coerceAtLeast(failingSong.durationMs)
+        val resumePos = if (isSameMedia && curPos > 2_000L && (dur <= 0L || curPos < dur - 4_000L)) {
+            curPos
+        } else {
+            0L
+        }
+        val prevExt = lastResolvedExt
+        val nextPreferM4a = !lastUsedPreferM4a
+        _isBuffering.value = true
+        bufferingStartedAtMs = System.currentTimeMillis()
+        lastBufferingPosMs = curPos
+
+        recoveryJob?.cancel()
+        recoveryJob = scope.launch {
+            val recovered = withContext(Dispatchers.IO) {
+                repository.invalidatePlaybackCache(failingSong)
+                withTimeoutOrNull(14_000L) {
+                    repository.resolvePlaybackSource(
+                        song = failingSong,
+                        forceRefresh = true,
+                        preferM4a = if (attempt == 1) nextPreferM4a else true,
+                        tryAlternateVideo = (attempt >= 2 || wasStall),
+                        avoidExtension = if (attempt == 1) prevExt else null
+                    )
+                }
+            }
+
+            if (!isActive) return@launch
+            if (recovered == null) {
+                _isBuffering.value = false
+                _isPlaying.value = false
+                bufferingStartedAtMs = 0L
+                val nextIdx = computeNextIndex(forceWrap = false)
+                if (nextIdx != null && _queue.value.size > 1) {
+                    _errorMessages.tryEmit("Skipped \"${failingSong.title}\" (stream unavailable)")
+                    playFromQueueIndex(nextIdx)
+                } else {
+                    _errorMessages.tryEmit("Unable to stream \"${failingSong.title}\"")
+                }
+                return@launch
+            }
+
+            lastResolvedExt = recovered.extension
+            lastUsedPreferM4a = recovered.extension.equals("m4a", ignoreCase = true)
+            val updatedSong = recovered.song
+            _currentSong.value = updatedSong
+            _queue.value = _queue.value.map { if (it.id == updatedSong.id) updatedSong else it }
             updateWidget()
+
+            val p = activePlayer ?: return@launch
+            val curIdx = _currentIndex.value
+            val (windowItems, startWindowIdx) = buildWindowForIndex(curIdx, updatedSong, recovered.sourceUrlOrPath)
+            isUpdatingTimelineProgrammatically = true
+            try {
+                p.setMediaItems(
+                    windowItems,
+                    startWindowIdx,
+                    resumePos
+                )
+            } finally {
+                isUpdatingTimelineProgrammatically = false
+            }
+            p.prepare()
+            if (resumePos > 1_500L) {
+                seekLockUntilMs = System.currentTimeMillis() + 800L
+                _positionMs.value = resumePos
+            }
+            p.play()
         }
     }
 
@@ -756,34 +972,48 @@ class PlayerController(
             return listOf(buildMediaItem(curSong, curSourceUrlOrPath, curIdx.coerceAtLeast(0))) to 0
         }
         val prevIdx = if (curIdx > 0) curIdx - 1 else list.lastIndex
-        val nextIdx = computeNextIndexFrom(curIdx, forceWrap = true) ?: ((curIdx + 1) % list.size)
-        val items = listOf(
-            buildMediaItem(list[prevIdx], null, prevIdx),
-            buildMediaItem(curSong, curSourceUrlOrPath, curIdx),
-            buildMediaItem(list[nextIdx], null, nextIdx)
-        )
+        val nextIdx = computeNextIndexFrom(curIdx, forceWrap = false)
+        val items = mutableListOf<MediaItem>()
+        items.add(buildMediaItem(list[prevIdx], null, prevIdx))
+        items.add(buildMediaItem(curSong, curSourceUrlOrPath, curIdx))
+        if (nextIdx != null) {
+            items.add(buildMediaItem(list[nextIdx], null, nextIdx))
+        }
         return items to 1
     }
 
     private fun playCurrentIndexInternal() {
+        if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
         val song = _currentSong.value ?: return
         pendingPlayJob?.cancel()
+        preloadJob?.cancel()
         recoveryJob?.cancel()
+        radioJob?.cancel()
         if (recoverySongId != song.id) {
             recoverySongId = song.id
             recoveryAttempts = 0
         }
         pendingPlayJob = scope.launch {
             _isBuffering.value = true
+            bufferingStartedAtMs = System.currentTimeMillis()
+            lastBufferingPosMs = 0L
+
             val resolved = withContext(Dispatchers.IO) {
-                repository.resolvePlaybackSource(song)
+                withTimeoutOrNull(14_000L) {
+                    repository.resolvePlaybackSource(song)
+                }
             }
 
+            if (!isActive) return@launch
             if (resolved == null) {
                 _isBuffering.value = false
+                _isPlaying.value = false
+                bufferingStartedAtMs = 0L
                 _errorMessages.tryEmit("Unable to stream \"${song.title}\"")
                 return@launch
             }
+
+            if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return@launch
 
             lastResolvedExt = resolved.extension
             lastUsedPreferM4a = resolved.extension.equals("m4a", ignoreCase = true)
@@ -828,28 +1058,8 @@ class PlayerController(
             player.play()
             persistPlaybackState()
 
-            // If queue has only 1 song, pre-populate taste radio tracks so playback never dead-ends
-            if (_queue.value.size == 1) {
-                launch {
-                    val radio = withContext(Dispatchers.IO) {
-                        repository.getUpNextRadio(updatedSong).filterNot {
-                            it.id == updatedSong.id || repository.isSongBlacklisted(it.id)
-                        }
-                    }
-                    if (radio.isNotEmpty() && _queue.value.size == 1) {
-                        val updatedList = _queue.value + radio.take(15)
-                        _queue.value = updatedList
-                        val active = activePlayer
-                        val idx = _currentIndex.value
-                        if (active != null && active.mediaItemCount == 1 && updatedList.size > 1 && idx in updatedList.indices) {
-                            val prevIdx = if (idx > 0) idx - 1 else updatedList.lastIndex
-                            val nextIdx = computeNextIndexFrom(idx, forceWrap = true) ?: ((idx + 1) % updatedList.size)
-                            active.addMediaItem(0, buildMediaItem(updatedList[prevIdx], null, prevIdx))
-                            active.addMediaItem(buildMediaItem(updatedList[nextIdx], null, nextIdx))
-                        }
-                        preloadAdjacentTracks()
-                    }
-                }
+            if (_queue.value.size == 1 || (_repeatMode.value == RepeatMode.OFF && !_shuffleEnabled.value && curIdx >= _queue.value.lastIndex)) {
+                ensureUpcomingRadioTracks()
             } else {
                 preloadAdjacentTracks()
             }
@@ -857,9 +1067,9 @@ class PlayerController(
     }
 
     /**
-     * Proactively resolves stream URLs and pre-caches initial audio chunks (~1.5 MB each)
-     * into [PurpleGlassApp.mediaCache] for Previous 2 and Next 2 tracks so skipping forward
-     * or backward starts instantly without buffering delay.
+     * Proactively resolves stream URLs and pre-caches initial audio chunks (~768 KB each)
+     * into [PurpleGlassApp.mediaCache] for the actual Next track (including shuffle) and Prev track
+     * so skipping or auto-advancing starts instantaneously.
      */
     @OptIn(UnstableApi::class)
     private fun preloadAdjacentTracks() {
@@ -867,8 +1077,17 @@ class PlayerController(
         val curIdx = _currentIndex.value
         if (list.size <= 1 || curIdx !in list.indices) return
 
-        val offsets = listOf(1, -1, 2, -2)
         val targets = LinkedHashSet<Song>()
+        // Prioritize the exact next item sitting in ExoPlayer's window (critical for shuffle!)
+        val p = activePlayer
+        if (p != null) {
+            val wIdx = p.currentMediaItemIndex
+            if (wIdx + 1 in 0 until p.mediaItemCount) {
+                val nextMediaId = p.getMediaItemAt(wIdx + 1).mediaId
+                list.firstOrNull { it.id == nextMediaId }?.let { if (it.id != list[curIdx].id) targets.add(it) }
+            }
+        }
+        val offsets = listOf(1, -1, 2)
         for (off in offsets) {
             val raw = curIdx + off
             val wrapped = when {
@@ -884,45 +1103,46 @@ class PlayerController(
 
         preloadJob?.cancel()
         preloadJob = scope.launch(Dispatchers.IO) {
-            // Brief yield so the currently playing track wins first-byte network bandwidth
-            delay(300L)
+            // Yield so the currently playing track wins first-byte network bandwidth
+            delay(650L)
             val app = PurpleGlassApp.instance
-            val preloadTargets = targets.toList()
-            // Preload Prev 1 & Next 1 first, then Prev 2 & Next 2 in pairs
-            preloadTargets.chunked(2).forEach { pair ->
-                if (!isActive) return@launch
-                coroutineScope {
-                    pair.map { targetSong ->
-                        async {
-                            if (!isActive) return@async
-                            val resolved = runCatching {
-                                repository.resolvePlaybackSource(targetSong)
-                            }.getOrNull() ?: return@async
-                            val sourceUrlOrPath = resolved.sourceUrlOrPath
-                            if (!isActive || !sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
-                                return@async
-                            }
-                            val dataSpec = DataSpec.Builder()
-                                .setUri(Uri.parse(sourceUrlOrPath))
-                                .setKey(resolved.cacheKey)
-                                .setPosition(0L)
-                                .setLength(1_536_000L)
-                                .build()
-                            val writer = CacheWriter(
-                                app.cacheDataSourceFactory.createDataSourceForDownloading(),
-                                dataSpec,
-                                ByteArray(32 * 1024),
-                                null
-                            )
-                            val job = coroutineContext[Job]
-                            val handle = job?.invokeOnCompletion { writer.cancel() }
-                            try {
-                                runCatching { writer.cache() }
-                            } finally {
-                                handle?.dispose()
-                            }
-                        }
-                    }.awaitAll()
+            val preloadTargets = targets.take(3)
+            for (targetSong in preloadTargets) {
+                if (!isActive) break
+                val resolved = runCatching {
+                    withTimeoutOrNull(10_000L) {
+                        repository.resolvePlaybackSource(targetSong)
+                    }
+                }.getOrNull() ?: continue
+                val sourceUrlOrPath = resolved.sourceUrlOrPath
+                if (!isActive || !sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
+                    continue
+                }
+                val alreadyCached = runCatching {
+                    app.mediaCache.getCachedBytes(resolved.cacheKey, 0L, 256_000L) >= 256_000L
+                }.getOrDefault(false)
+                if (alreadyCached) continue
+
+                val specBuilder = DataSpec.Builder()
+                    .setUri(Uri.parse(sourceUrlOrPath))
+                    .setKey(resolved.cacheKey)
+                    .setPosition(0L)
+                    .setLength(768_000L)
+                if (resolved.headers.isNotEmpty()) {
+                    specBuilder.setHttpRequestHeaders(resolved.headers)
+                }
+                val writer = CacheWriter(
+                    app.cacheDataSourceFactory.createDataSourceForDownloading(),
+                    specBuilder.build(),
+                    ByteArray(32 * 1024),
+                    null
+                )
+                val job = coroutineContext[Job]
+                val handle = job?.invokeOnCompletion { writer.cancel() }
+                try {
+                    runCatching { writer.cache() }
+                } finally {
+                    handle?.dispose()
                 }
             }
         }
@@ -937,9 +1157,11 @@ class PlayerController(
         crossfadeJob?.cancel()
         crossfadeJob = scope.launch {
             val resolved = withContext(Dispatchers.IO) {
-                repository.resolvePlaybackSource(nextSong)
+                withTimeoutOrNull(8_000L) {
+                    repository.resolvePlaybackSource(nextSong)
+                }
             }
-            if (resolved == null) {
+            if (resolved == null || !ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = false)) {
                 isCrossfading = false
                 return@launch
             }
@@ -981,7 +1203,7 @@ class PlayerController(
             incoming.addListener(playerListener)
             activePlayer = incoming
             standbyPlayer = outgoing
-            mediaSessionRef?.player = incoming
+            mediaSessionRef?.player = wrapSessionPlayer(incoming)
             audioEffectsManager.attachToSession(incoming.audioSessionId)
             val pinnedId = audioOutputManager.selectedDeviceId.value
             val pinnedInfo = pinnedId?.let { id -> audioOutputManager.outputs.value.firstOrNull { it.id == id }?.deviceInfo }
@@ -993,6 +1215,7 @@ class PlayerController(
             _positionMs.value = incoming.currentPosition.coerceAtLeast(0L)
             if (incoming.duration > 0L) _durationMs.value = incoming.duration
             _isPlaying.value = true
+            _isBuffering.value = (incoming.playbackState == Player.STATE_BUFFERING)
             isCrossfading = false
             crossfadeTriggeredForIndex = -1
             updateWidget()
@@ -1080,6 +1303,33 @@ class PlayerController(
                     if (dur > 0L) _durationMs.value = dur
 
                     val now = System.currentTimeMillis()
+
+                    // Keep _isBuffering synchronized and detect stuck streams
+                    if (!isCrossfading &&
+                        pendingPlayJob?.isActive != true &&
+                        recoveryJob?.isActive != true &&
+                        radioJob?.isActive != true
+                    ) {
+                        val isActuallyBuffering = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady
+                        if (!isActuallyBuffering && _isBuffering.value) {
+                            _isBuffering.value = false
+                            bufferingStartedAtMs = 0L
+                        } else if (isActuallyBuffering) {
+                            if (bufferingStartedAtMs == 0L || pos != lastBufferingPosMs) {
+                                bufferingStartedAtMs = now
+                                lastBufferingPosMs = pos
+                            } else if (now - bufferingStartedAtMs >= 11_000L) {
+                                bufferingStartedAtMs = now
+                                recoverStalledOrFailedTrack(
+                                    player = p,
+                                    failingSong = _currentSong.value,
+                                    reasonLabel = "Stream stalled",
+                                    wasStall = true
+                                )
+                            }
+                        }
+                    }
+
                     if (p.isPlaying && !isCrossfading) {
                         if (lastStatTickMs > 0L) {
                             val delta = (now - lastStatTickMs).coerceIn(0L, 1_000L)

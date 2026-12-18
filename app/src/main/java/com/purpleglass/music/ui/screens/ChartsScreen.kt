@@ -199,6 +199,7 @@ fun ChartsScreen(
                                 shape = RoundedCornerShape(26.dp),
                                 containerColor = palette.primaryContainer,
                                 onClick = { onPlaySong(topTrack, chartSongs) },
+                                onLongClick = { onMoreSongOptions(topTrack) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(

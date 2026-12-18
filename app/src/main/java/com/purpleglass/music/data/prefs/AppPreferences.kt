@@ -46,6 +46,9 @@ class AppPreferences(context: Context) {
     private val _backgroundPlayEnabled = MutableStateFlow(prefs.getBoolean(KEY_BACKGROUND_PLAY, true))
     val backgroundPlayEnabled: StateFlow<Boolean> = _backgroundPlayEnabled.asStateFlow()
 
+    private val _speakerKillSwitchEnabled = MutableStateFlow(prefs.getBoolean(KEY_SPEAKER_KILL_SWITCH, false))
+    val speakerKillSwitchEnabled: StateFlow<Boolean> = _speakerKillSwitchEnabled.asStateFlow()
+
     private val _preferredLanguages = MutableStateFlow(loadStringList(KEY_PREFERRED_LANGUAGES))
     val preferredLanguages: StateFlow<List<String>> = _preferredLanguages.asStateFlow()
 
@@ -214,6 +217,11 @@ class AppPreferences(context: Context) {
         _backgroundPlayEnabled.value = enabled
     }
 
+    fun setSpeakerKillSwitchEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SPEAKER_KILL_SWITCH, enabled).apply()
+        _speakerKillSwitchEnabled.value = enabled
+    }
+
     fun completeOnboarding(name: String, languages: List<String>, artists: List<String>) {
         val trimmed = name.trim().ifBlank { "Listener" }
         val cleanLangs = languages.distinct()
@@ -312,6 +320,7 @@ class AppPreferences(context: Context) {
         private const val KEY_CROSSFADE = "crossfade_enabled"
         private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
         private const val KEY_BACKGROUND_PLAY = "background_play_enabled"
+        private const val KEY_SPEAKER_KILL_SWITCH = "speaker_kill_switch_enabled"
         private const val KEY_PREFERRED_LANGUAGES = "preferred_languages"
         private const val KEY_PREFERRED_ARTISTS = "preferred_artists"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"

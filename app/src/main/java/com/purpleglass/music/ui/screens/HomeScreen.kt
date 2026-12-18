@@ -723,7 +723,8 @@ fun HomeScreen(
                                                             song = song,
                                                             isPlaying = song.id == currentPlayingId,
                                                             width = cardWidth,
-                                                            onClick = { onPlaySong(song, recentSongs) }
+                                                            onClick = { onPlaySong(song, recentSongs) },
+                                                            onLongClick = { onMoreSongOptions(song) }
                                                         )
                                                     }
                                                 }
@@ -759,7 +760,8 @@ fun HomeScreen(
                                                                 song = song,
                                                                 isPlaying = song.id == currentPlayingId,
                                                                 width = cardWidth,
-                                                                onClick = { onPlaySong(song, section.songs) }
+                                                                onClick = { onPlaySong(song, section.songs) },
+                                                                onLongClick = { onMoreSongOptions(song) }
                                                             )
                                                         }
                                                     }
@@ -1158,7 +1160,8 @@ private fun PixelAlbumTile(
     song: Song,
     isPlaying: Boolean,
     width: Dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
 ) {
     val palette = LocalEvergreenColors.current
 
@@ -1166,7 +1169,7 @@ private fun PixelAlbumTile(
         modifier = Modifier
             .width(width)
             .clip(RoundedCornerShape(18.dp))
-            .expressiveTouchReactive(onClick = onClick)
+            .expressiveTouchReactive(onLongClick = onLongClick, onClick = onClick)
             .padding(2.dp)
     ) {
         Box {

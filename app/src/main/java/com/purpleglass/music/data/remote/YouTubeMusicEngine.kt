@@ -2,6 +2,7 @@ package com.purpleglass.music.data.remote
 
 import com.purpleglass.music.model.ArtistProfile
 import com.purpleglass.music.model.DownloadQuality
+import com.purpleglass.music.model.LyricLine
 import com.purpleglass.music.model.RemotePlaylist
 import com.purpleglass.music.model.Song
 import kotlinx.coroutines.Dispatchers
@@ -32,8 +33,27 @@ data class ResolvedStream(
     val bitrateKbps: Int,
     val isM4a: Boolean,
     val extension: String,
+    val headers: Map<String, String> = emptyMap(),
     val resolvedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    fun isStillValid(): Boolean {
+        if (System.currentTimeMillis() - resolvedAtMs > TimeUnit.MINUTES.toMillis(35)) return false
+        val expMatch = Regex("[?&]expire=(\\d+)").find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (expMatch != null) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (expMatch - nowSec < 600L) return false
+        }
+        return true
+    }
+}
+
+data class YtMusicLyricsPayload(
+    val plainLyrics: String = "",
+    val syncedLines: List<LyricLine> = emptyList(),
+    val source: String = "YouTube Music"
+) {
+    val isAvailable: Boolean get() = syncedLines.isNotEmpty() || plainLyrics.isNotBlank()
+}
 
 data class SearchSuggestionBundle(
     val querySuggestions: List<String> = emptyList(),
@@ -420,7 +440,7 @@ class YouTubeMusicEngine(
         emptyList()
     }
 
-    suspend fun fetchYtMusicLyrics(videoId: String): String? = withContext(Dispatchers.IO) {
+    suspend fun fetchYtMusicLyrics(videoId: String): YtMusicLyricsPayload? = withContext(Dispatchers.IO) {
         val nextPayload = JSONObject().apply {
             put("context", webRemixContext())
             put("videoId", videoId)
@@ -453,11 +473,112 @@ class YouTubeMusicEngine(
         val browseJson = postInnerTube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", browsePayload)
             ?: return@withContext null
 
-        extractLyricsText(browseJson)?.takeIf { it.isNotBlank() }
+        val timedLines = mutableListOf<LyricLine>()
+        extractTimedLyrics(browseJson, timedLines)
+        if (timedLines.isNotEmpty()) {
+            return@withContext YtMusicLyricsPayload(
+                syncedLines = timedLines.sortedBy { it.timeMs },
+                source = "YouTube Music"
+            )
+        }
+
+        val plain = extractLyricsText(browseJson)?.takeIf { it.isNotBlank() } ?: return@withContext null
+        YtMusicLyricsPayload(plainLyrics = plain, source = "YouTube Music")
+    }
+
+    suspend fun fetchYouTubeCaptionsAsLyrics(videoId: String): List<LyricLine> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "ANDROID_VR")
+                    put("clientVersion", "1.60.19")
+                    put("androidSdkVersion", 32)
+                    put("hl", "en")
+                    put("gl", "IN")
+                })
+            })
+            put("videoId", videoId)
+        }
+        val json = postPlayerInnerTube(
+            url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            payload = payload,
+            userAgent = ANDROID_VR_UA,
+            clientName = "28",
+            clientVersion = "1.60.19"
+        ) ?: return@withContext emptyList()
+
+        val tracks = json.optJSONObject("captions")
+            ?.optJSONObject("playerCaptionsTracklistRenderer")
+            ?.optJSONArray("captionTracks") ?: return@withContext emptyList()
+
+        var bestUrl: String? = null
+        var bestScore = -1
+        for (i in 0 until tracks.length()) {
+            val t = tracks.optJSONObject(i) ?: continue
+            val baseUrl = t.optString("baseUrl").takeIf { it.startsWith("http") } ?: continue
+            val kind = t.optString("kind")
+            if (kind.equals("asr", ignoreCase = true)) continue // skip noisy auto-captions
+            val lang = t.optString("languageCode").lowercase()
+            val name = readRunsText(t.optJSONObject("name")).lowercase()
+            var score = 10
+            if (lang.startsWith("en")) score += 5
+            if (lang.startsWith("hi") || lang.startsWith("pa")) score += 4
+            if (name.contains("lyric") || name.contains("sub") || t.optBoolean("isTranslatable", false)) score += 3
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = baseUrl
+            }
+        }
+        val capUrl = bestUrl ?: return@withContext emptyList()
+        val json3Url = if (capUrl.contains("fmt=")) capUrl else "$capUrl&fmt=json3"
+        val req = Request.Builder().url(json3Url).header("User-Agent", ANDROID_VR_UA).build()
+        val bodyStr = runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull() ?: return@withContext emptyList()
+
+        val root = runCatching { JSONObject(bodyStr) }.getOrNull() ?: return@withContext emptyList()
+        val events = root.optJSONArray("events") ?: return@withContext emptyList()
+        val lines = mutableListOf<LyricLine>()
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val tStartMs = ev.optLong("tStartMs", -1L)
+            if (tStartMs < 0L) continue
+            val segs = ev.optJSONArray("segs") ?: continue
+            val sb = StringBuilder()
+            for (j in 0 until segs.length()) {
+                sb.append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
+            }
+            val cleaned = sb.toString()
+                .replace("\n", " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleaned.isBlank()) continue
+            val lower = cleaned.lowercase()
+            if (lower == "[music]" || lower == "[applause]" || lower == "(music)" || lower == "♪") continue
+            lines.add(LyricLine(timeMs = tStartMs, text = cleaned))
+        }
+        if (lines.size >= 4) lines else emptyList()
     }
 
     suspend fun getUpNextRadio(videoId: String): List<Song> = withContext(Dispatchers.IO) {
         runCatching { getUpNextRecommendations(videoId) }.getOrDefault(emptyList())
+    }
+
+    suspend fun searchFallbackRadio(song: Song): List<Song> = withContext(Dispatchers.IO) {
+        val artist = primaryArtist(song.artist)
+        val queries = listOfNotNull(
+            artist?.let { "$it top songs" },
+            "${song.title} similar songs",
+            "trending music hits"
+        )
+        for (q in queries) {
+            val found = runCatching { searchViaYtMusicInnerTube(q, 16) }.getOrDefault(emptyList())
+                .filter { it.id != song.id }
+            if (found.isNotEmpty()) return@withContext found
+        }
+        runCatching { getYtMusicTrending() }.getOrDefault(emptyList()).filter { it.id != song.id }
     }
 
     suspend fun getPersonalizedHomeSections(
@@ -608,14 +729,29 @@ class YouTubeMusicEngine(
         val cacheKey = "$videoId:${quality.name}:$preferM4a:${avoidExtension.orEmpty()}"
         if (!forceRefresh) {
             streamCache[cacheKey]?.let { cached ->
-                if (System.currentTimeMillis() - cached.resolvedAtMs < TimeUnit.MINUTES.toMillis(45)) {
+                if (cached.isStillValid()) {
                     return@withContext cached
+                } else {
+                    streamCache.remove(cacheKey)
                 }
             }
         } else {
             invalidateStreamCache(videoId)
         }
 
+        // 1. Fast InnerTube direct player API (~250-500ms vs 4-8s NewPipe HTML+JS parse)
+        val fastStream = resolveViaInnerTubePlayer(
+            videoId = videoId,
+            quality = quality,
+            preferM4a = preferM4a,
+            avoidExtension = avoidExtension
+        )
+        if (fastStream != null) {
+            streamCache[cacheKey] = fastStream
+            return@withContext fastStream
+        }
+
+        // 2. Fallback: NewPipeExtractor full watch-page + JS signature decipher
         val info = runCatching {
             StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
         }.getOrNull() ?: return@withContext null
@@ -625,7 +761,6 @@ class YouTubeMusicEngine(
         }
         if (allAudioStreams.isEmpty()) return@withContext null
 
-        // Prefer direct progressive HTTP streams over HLS/DASH manifest URLs (far fewer ExoPlayer Source errors)
         val progressiveStreams = allAudioStreams.filterNot {
             it.content.contains(".m3u8", ignoreCase = true) ||
                 it.content.contains("/manifest/", ignoreCase = true) ||
@@ -644,15 +779,173 @@ class YouTubeMusicEngine(
         val chosen = pickBestStream(candidatePool, quality, preferM4a)
         val isM4a = chosen.format == MediaFormat.M4A || chosen.format?.suffix?.equals("m4a", true) == true
         val ext = chosen.format?.suffix ?: if (isM4a) "m4a" else "webm"
+        val headers = buildHeadersForStreamUrl(chosen.content)
 
         val resolved = ResolvedStream(
             url = chosen.content,
             bitrateKbps = chosen.averageBitrate.coerceAtLeast(64),
             isM4a = isM4a,
-            extension = ext
+            extension = ext,
+            headers = headers
         )
         streamCache[cacheKey] = resolved
         resolved
+    }
+
+    private data class DirectFormatCandidate(
+        val url: String,
+        val bitrateKbps: Int,
+        val isM4a: Boolean,
+        val extension: String,
+        val isDefaultTrack: Boolean
+    )
+
+    private fun resolveViaInnerTubePlayer(
+        videoId: String,
+        quality: DownloadQuality,
+        preferM4a: Boolean,
+        avoidExtension: String?
+    ): ResolvedStream? {
+        // Try ANDROID_VR first, then IOS — both return direct unciphered adaptiveFormats URLs
+        val clients = listOf(
+            Triple("ANDROID_VR", "1.60.19", "28") to ANDROID_VR_UA,
+            Triple("IOS", "19.29.1", "5") to IOS_UA
+        )
+        for ((meta, ua) in clients) {
+            val (cName, cVer, cId) = meta
+            val clientObj = JSONObject().apply {
+                put("clientName", cName)
+                put("clientVersion", cVer)
+                put("hl", "en")
+                put("gl", "IN")
+                if (cName == "ANDROID_VR") {
+                    put("deviceMake", "Oculus")
+                    put("deviceModel", "Quest 3")
+                    put("osName", "Android")
+                    put("osVersion", "12L")
+                    put("androidSdkVersion", 32)
+                } else {
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone")
+                    put("osVersion", "17.5.1.21F90")
+                }
+            }
+            val payload = JSONObject().apply {
+                put("context", JSONObject().apply { put("client", clientObj) })
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+            val json = postPlayerInnerTube(
+                url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                payload = payload,
+                userAgent = ua,
+                clientName = cId,
+                clientVersion = cVer
+            ) ?: continue
+
+            val status = json.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+            if (status != "OK" && status != "CONTENT_CHECK_REQUIRED") continue
+
+            val adaptive = json.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats") ?: continue
+            val candidates = mutableListOf<DirectFormatCandidate>()
+            for (i in 0 until adaptive.length()) {
+                val fmt = adaptive.optJSONObject(i) ?: continue
+                val mime = fmt.optString("mimeType").lowercase()
+                if (!mime.startsWith("audio/")) continue
+                val streamUrl = fmt.optString("url")
+                if (streamUrl.isBlank() || !streamUrl.startsWith("http", ignoreCase = true)) continue
+                if (streamUrl.contains(".m3u8", ignoreCase = true) ||
+                    streamUrl.contains("/manifest/", ignoreCase = true)
+                ) continue
+
+                val isM4a = mime.contains("mp4") || mime.contains("m4a")
+                val ext = when {
+                    isM4a -> "m4a"
+                    mime.contains("webm") -> "webm"
+                    mime.contains("opus") -> "opus"
+                    else -> "webm"
+                }
+                val bitrateBps = fmt.optInt("averageBitrate", 0).takeIf { it > 0 }
+                    ?: fmt.optInt("bitrate", 128_000)
+                val isDefault = fmt.optJSONObject("audioTrack")?.optBoolean("audioIsDefault", true) ?: true
+                candidates.add(
+                    DirectFormatCandidate(
+                        url = streamUrl,
+                        bitrateKbps = (bitrateBps / 1000).coerceAtLeast(48),
+                        isM4a = isM4a,
+                        extension = ext,
+                        isDefaultTrack = isDefault
+                    )
+                )
+            }
+            if (candidates.isEmpty()) continue
+
+            val defaultPool = candidates.filter { it.isDefaultTrack }.ifEmpty { candidates }
+            val extFiltered = if (!avoidExtension.isNullOrBlank()) {
+                defaultPool.filterNot { it.extension.equals(avoidExtension, ignoreCase = true) }.ifEmpty { defaultPool }
+            } else {
+                defaultPool
+            }
+            val formatPool = if (preferM4a) {
+                extFiltered.filter { it.isM4a }.ifEmpty { extFiltered }
+            } else {
+                extFiltered
+            }
+            val chosen = when (quality) {
+                DownloadQuality.HIGH -> formatPool.maxByOrNull { it.bitrateKbps } ?: formatPool.first()
+                DownloadQuality.MEDIUM -> formatPool.minByOrNull { abs(it.bitrateKbps - 128) } ?: formatPool.first()
+                DownloadQuality.LOW -> formatPool.minByOrNull { abs(it.bitrateKbps - 64) } ?: formatPool.first()
+            }
+            return ResolvedStream(
+                url = chosen.url,
+                bitrateKbps = chosen.bitrateKbps,
+                isM4a = chosen.isM4a,
+                extension = chosen.extension,
+                headers = mapOf("User-Agent" to ua)
+            )
+        }
+        return null
+    }
+
+    private fun buildHeadersForStreamUrl(url: String): Map<String, String> {
+        return when {
+            url.contains("c=IOS", ignoreCase = true) -> mapOf("User-Agent" to IOS_UA)
+            url.contains("c=ANDROID_VR", ignoreCase = true) -> mapOf("User-Agent" to ANDROID_VR_UA)
+            url.contains("c=ANDROID", ignoreCase = true) -> mapOf(
+                "User-Agent" to "com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip"
+            )
+            else -> mapOf(
+                "User-Agent" to CHROME_UA,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            )
+        }
+    }
+
+    private fun postPlayerInnerTube(
+        url: String,
+        payload: JSONObject,
+        userAgent: String,
+        clientName: String,
+        clientVersion: String
+    ): JSONObject? {
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("User-Agent", userAgent)
+            .header("X-YouTube-Client-Name", clientName)
+            .header("X-YouTube-Client-Version", clientVersion)
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val str = resp.body?.string() ?: return@use null
+                JSONObject(str)
+            }
+        }.getOrNull()
     }
 
     private fun pickBestStream(
@@ -924,6 +1217,35 @@ class YouTubeMusicEngine(
             is JSONArray -> {
                 for (i in 0 until node.length()) {
                     extractPlaylistsFromJson(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun extractTimedLyrics(node: Any?, out: MutableList<LyricLine>) {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("timedLyricsModel")) {
+                    val data = node.getJSONObject("timedLyricsModel").optJSONArray("timedLyricsData")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val item = data.optJSONObject(i) ?: continue
+                            val line = item.optString("lyricLine").trim()
+                            val startMs = item.optJSONObject("cueRange")?.optLong("startTimeMilliseconds", -1L) ?: -1L
+                            if (line.isNotBlank() && startMs >= 0L) {
+                                out.add(LyricLine(timeMs = startMs, text = line))
+                            }
+                        }
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    extractTimedLyrics(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    extractTimedLyrics(node.opt(i), out)
                 }
             }
         }
@@ -1281,6 +1603,10 @@ class YouTubeMusicEngine(
     companion object {
         private const val CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        private const val ANDROID_VR_UA =
+            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        private const val IOS_UA =
+            "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
 
         fun upgradeArtworkUrl(rawUrl: String, videoId: String? = null): String {
             if (rawUrl.isBlank()) {

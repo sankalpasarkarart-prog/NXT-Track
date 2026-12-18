@@ -1,5 +1,7 @@
 package com.purpleglass.music.ui.theme
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -12,7 +14,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -36,17 +40,24 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -56,7 +67,10 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purpleglass.music.R
+import com.purpleglass.music.util.Haptics
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.hazeChild
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -233,23 +247,27 @@ fun NextTrackTheme(
 /**
  * Clean Material 3 Pixel Surface with interactive touch + hover spring feedback.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ExpressiveSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
     containerColor: Color = LocalEvergreenColors.current.surface,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalEvergreenColors.current
+    val context = LocalContext.current
+    val view = LocalView.current
     var isPressed by remember { mutableStateOf(false) }
     var isHovered by remember { mutableStateOf(false) }
     var touchPos by remember { mutableStateOf(Offset.Zero) }
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed && onClick != null -> 0.972f
-            isHovered && onClick != null -> 1.012f
+            isPressed && (onClick != null || onLongClick != null) -> 0.972f
+            isHovered && (onClick != null || onLongClick != null) -> 1.012f
             else -> 1f
         },
         animationSpec = spring(
@@ -292,7 +310,7 @@ fun ExpressiveSurface(
                     )
                 }
             }
-            .pointerInput(onClick != null) {
+            .pointerInput(onClick != null || onLongClick != null) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -311,11 +329,17 @@ fun ExpressiveSurface(
                 }
             }
             .then(
-                if (onClick != null) {
-                    Modifier.clickable(
+                if (onClick != null || onLongClick != null) {
+                    Modifier.combinedClickable(
                         interactionSource = interactionSource,
                         indication = rememberRipple(color = palette.primary),
-                        onClick = onClick
+                        onClick = { onClick?.invoke() },
+                        onLongClick = if (onLongClick != null) {
+                            {
+                                Haptics.tick(context, view, strong = true)
+                                onLongClick()
+                            }
+                        } else null
                     )
                 } else Modifier
             ),
@@ -324,14 +348,18 @@ fun ExpressiveSurface(
 }
 
 /**
- * Interactive modifier for rows/chips: responds to hover, finger move, and press with springy feel.
+ * Interactive modifier for rows/chips: responds to hover, finger move, press, and optional long-press.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.expressiveTouchReactive(
     enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier {
     val palette = LocalEvergreenColors.current
+    val context = LocalContext.current
+    val view = LocalView.current
     var isPressed by remember { mutableStateOf(false) }
     var isHovered by remember { mutableStateOf(false) }
     var pointerPos by remember { mutableStateOf(Offset.Zero) }
@@ -394,11 +422,17 @@ fun Modifier.expressiveTouchReactive(
                 }
             }
         }
-        .clickable(
+        .combinedClickable(
             enabled = enabled,
             interactionSource = interactionSource,
             indication = rememberRipple(color = palette.primary),
-            onClick = onClick
+            onClick = onClick,
+            onLongClick = if (onLongClick != null) {
+                {
+                    Haptics.tick(context, view, strong = true)
+                    onLongClick()
+                }
+            } else null
         )
 }
 
@@ -572,4 +606,117 @@ fun ScrollRevealItem(
     ) {
         content()
     }
+}
+
+/**
+ * Shared frosted Liquid Glass modifier using Haze backdrop blur, sandblasted grain,
+ * frost wash, and a crisp glass rim highlight.
+ */
+@Composable
+fun Modifier.frostedGlassSurface(
+    shape: Shape,
+    hazeState: HazeState?,
+    blurRadius: Dp = 32.dp,
+    darkAlpha: Float = 0.58f,
+    lightAlpha: Float = 0.66f,
+    fallbackColor: Color? = null
+): Modifier {
+    val palette = LocalEvergreenColors.current
+    val frostedTint = if (palette.isDark) {
+        Color(0xFF101710).copy(alpha = darkAlpha)
+    } else {
+        Color(0xFFE7F0E7).copy(alpha = lightAlpha)
+    }
+    val frostWashBrush = remember(palette.isDark) {
+        Brush.verticalGradient(
+            colors = if (palette.isDark) {
+                listOf(
+                    Color(0x20FFFFFF),
+                    Color(0x09D6E8D6),
+                    Color(0x14000000)
+                )
+            } else {
+                listOf(
+                    Color(0x3DFFFFFF),
+                    Color(0x18FFFFFF),
+                    Color(0x1293B293)
+                )
+            }
+        )
+    }
+    val grainBrush = remember(palette.isDark) {
+        createFrostedGrainBrush(isDark = palette.isDark)
+    }
+    val rimBrush = remember(palette.isDark, palette.outline) {
+        Brush.verticalGradient(
+            colors = if (palette.isDark) {
+                listOf(
+                    Color.White.copy(alpha = 0.22f),
+                    palette.outline.copy(alpha = 0.28f)
+                )
+            } else {
+                listOf(
+                    Color.White.copy(alpha = 0.78f),
+                    palette.outline.copy(alpha = 0.36f)
+                )
+            }
+        )
+    }
+
+    return this
+        .clip(shape)
+        .let { m ->
+            if (hazeState != null) {
+                m.hazeChild(
+                    state = hazeState,
+                    shape = shape,
+                    style = HazeStyle(
+                        tint = frostedTint,
+                        blurRadius = blurRadius,
+                        noiseFactor = if (palette.isDark) 0.24f else 0.21f
+                    )
+                )
+            } else {
+                m.background(fallbackColor ?: frostedTint)
+            }
+        }
+        .drawBehind {
+            drawRect(brush = frostWashBrush)
+            drawRect(
+                brush = grainBrush,
+                alpha = if (palette.isDark) 0.20f else 0.16f
+            )
+        }
+        .border(width = 1.dp, brush = rimBrush, shape = shape)
+}
+
+/**
+ * Generates a tileable 128x128 monochrome crystalline grain bitmap for sandblasted glass.
+ */
+fun createFrostedGrainBrush(isDark: Boolean): ShaderBrush {
+    val size = 128
+    val pixels = IntArray(size * size)
+    val rng = java.util.Random(if (isDark) 4219L else 7919L)
+    for (i in pixels.indices) {
+        val sample = rng.nextInt(256)
+        pixels[i] = when {
+            sample > 188 -> {
+                val a = 24 + (sample - 188) / 2
+                AndroidColor.argb(a.coerceIn(0, 75), 245, 252, 245)
+            }
+            sample < 62 -> {
+                val a = 18 + (62 - sample) / 2
+                AndroidColor.argb(a.coerceIn(0, 65), 8, 16, 8)
+            }
+            else -> AndroidColor.argb(14, 150, 175, 150)
+        }
+    }
+    val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    return ShaderBrush(
+        ImageShader(
+            image = bmp.asImageBitmap(),
+            tileModeX = TileMode.Repeated,
+            tileModeY = TileMode.Repeated
+        )
+    )
 }

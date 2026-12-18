@@ -50,6 +50,9 @@ class AudioOutputManager(
     private val _outputs = MutableStateFlow<List<AudioOutputOption>>(emptyList())
     val outputs: StateFlow<List<AudioOutputOption>> = _outputs.asStateFlow()
 
+    private val _isBluetoothConnected = MutableStateFlow(false)
+    val isBluetoothConnected: StateFlow<Boolean> = _isBluetoothConnected.asStateFlow()
+
     private val _activeOutput = MutableStateFlow(
         AudioOutputOption(
             id = 0,
@@ -63,11 +66,11 @@ class AudioOutputManager(
     val activeOutput: StateFlow<AudioOutputOption> = _activeOutput.asStateFlow()
 
     private var onRoutingChanged: ((AudioDeviceInfo?) -> Unit)? = null
+    private var onBluetoothStateChanged: ((Boolean) -> Unit)? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             refreshDevices()
-            // When user hasn't pinned a specific route or new device just connected, follow system active unless pinned
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
@@ -96,6 +99,27 @@ class AudioOutputManager(
         listener(targetInfo)
     }
 
+    fun setBluetoothStateListener(listener: (Boolean) -> Unit) {
+        onBluetoothStateChanged = listener
+    }
+
+    fun hasConnectedBluetoothDevice(): Boolean {
+        val rawDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val connected = rawDevices.any { isBluetoothAudioType(it) }
+        if (_isBluetoothConnected.value != connected) {
+            _isBluetoothConnected.value = connected
+        }
+        return connected
+    }
+
+    private fun isBluetoothAudioType(info: AudioDeviceInfo): Boolean {
+        return info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
+            info.type == AudioDeviceInfo.TYPE_HEARING_AID
+    }
+
     fun selectOutput(option: AudioOutputOption) {
         val currentList = _outputs.value
         if (currentList.none { it.id == option.id }) return
@@ -117,16 +141,16 @@ class AudioOutputManager(
                 info.type == AudioDeviceInfo.TYPE_USB_DEVICE
         }
         val bluetoothDevices = rawDevices.filter { info ->
-            info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    (info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                        info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
-                info.type == AudioDeviceInfo.TYPE_HEARING_AID
+            isBluetoothAudioType(info)
         }.distinctBy { info ->
             val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.address else ""
             val name = info.productName?.toString().orEmpty()
             "$name|$addr"
         }
+
+        val btConnected = bluetoothDevices.isNotEmpty()
+        val prevBtConnected = _isBluetoothConnected.value
+        _isBluetoothConnected.value = btConnected
 
         val candidates = mutableListOf<AudioOutputOption>()
 
@@ -198,6 +222,9 @@ class AudioOutputManager(
         }
         _outputs.value = finalOptions
         _activeOutput.value = activeCandidate.copy(isActive = true)
+        if (prevBtConnected != btConnected) {
+            onBluetoothStateChanged?.invoke(btConnected)
+        }
     }
 
     @Suppress("MissingPermission")

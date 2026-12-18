@@ -629,6 +629,7 @@ fun ProfileScreen(
                             shape = RoundedCornerShape(20.dp),
                             containerColor = if (song.id == currentPlayingId) palette.secondaryContainer else palette.surface,
                             onClick = { onPlaySong(song, stats.mostReplayedSongs) },
+                            onLongClick = { onMoreSongOptions(song) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(

@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -79,6 +80,8 @@ fun outputDeviceIcon(kind: OutputDeviceKind): ImageVector {
 @Composable
 fun OutputDeviceSheet(
     audioOutputManager: AudioOutputManager,
+    speakerKillSwitchEnabled: Boolean = false,
+    onKillSwitchBlocked: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val palette = LocalEvergreenColors.current
@@ -124,8 +127,9 @@ fun OutputDeviceSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -229,7 +233,10 @@ fun OutputDeviceSheet(
             }
 
             outputs.forEach { option: AudioOutputOption ->
-                val selected = option.isActive
+                val isBluetooth = option.kind == OutputDeviceKind.BLUETOOTH_HEADPHONES ||
+                    option.kind == OutputDeviceKind.BLUETOOTH_SPEAKER
+                val blockedByKillSwitch = speakerKillSwitchEnabled && !isBluetooth
+                val selected = option.isActive && !blockedByKillSwitch
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -242,8 +249,13 @@ fun OutputDeviceSheet(
                         )
                         .expressiveTouchReactive {
                             Haptics.tick(context, view, strong = true)
-                            audioOutputManager.selectOutput(option)
-                            onDismiss()
+                            if (blockedByKillSwitch) {
+                                onDismiss()
+                                onKillSwitchBlocked()
+                            } else {
+                                audioOutputManager.selectOutput(option)
+                                onDismiss()
+                            }
                         }
                         .padding(horizontal = 14.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -274,7 +286,11 @@ fun OutputDeviceSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (selected) "Playing here • ${option.subtitle}" else option.subtitle,
+                            text = when {
+                                blockedByKillSwitch -> "Blocked by Speaker Kill Switch"
+                                selected -> "Playing here • ${option.subtitle}"
+                                else -> option.subtitle
+                            },
                             color = if (selected) palette.onPrimaryContainer.copy(alpha = 0.8f) else palette.textSecondary,
                             fontFamily = SfProFontFamily,
                             fontSize = 12.sp,

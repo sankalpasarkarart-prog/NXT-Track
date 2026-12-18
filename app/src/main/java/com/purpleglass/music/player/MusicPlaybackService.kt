@@ -65,10 +65,13 @@ class MusicPlaybackService : MediaSessionService() {
                 } else {
                     Uri.fromFile(File(resolved.sourceUrlOrPath))
                 }
-                dataSpec.buildUpon()
+                val builder = dataSpec.buildUpon()
                     .setUri(targetUri)
                     .setKey(resolved.cacheKey)
-                    .build()
+                if (resolved.headers.isNotEmpty()) {
+                    builder.setHttpRequestHeaders(resolved.headers)
+                }
+                builder.build()
             } else {
                 dataSpec
             }
@@ -136,7 +139,7 @@ class MusicPlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         val playerController = PurpleGlassApp.instance.playerController
-        val session = MediaSession.Builder(this, primaryPlayer)
+        val session = MediaSession.Builder(this, playerController.wrapSessionPlayer(primaryPlayer))
             .setSessionActivity(sessionActivityIntent)
             .build()
         mediaSession = session

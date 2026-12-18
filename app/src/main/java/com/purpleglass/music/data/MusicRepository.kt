@@ -57,8 +57,20 @@ data class ResolvedPlayback(
     val sourceUrlOrPath: String,
     val cacheKey: String,
     val extension: String,
+    val headers: Map<String, String> = emptyMap(),
     val resolvedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    fun isStillValid(): Boolean {
+        if (!sourceUrlOrPath.startsWith("http", ignoreCase = true)) return true
+        if (System.currentTimeMillis() - resolvedAtMs > TimeUnit.MINUTES.toMillis(20)) return false
+        val expMatch = Regex("[?&]expire=(\\d+)").find(sourceUrlOrPath)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (expMatch != null) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (expMatch - nowSec < 600L) return false
+        }
+        return true
+    }
+}
 
 class MusicRepository(
     private val context: Context
@@ -127,13 +139,35 @@ class MusicRepository(
         return ytMusic.fetchRemotePlaylistTracks(playlist)
     }
 
-    suspend fun fetchLyrics(song: Song): LyricsResult {
-        return lyricsClient.fetchLyrics(song)
+    suspend fun fetchLyrics(song: Song, forceRefresh: Boolean = false): LyricsResult {
+        return lyricsClient.fetchLyrics(song, forceRefresh)
     }
 
     suspend fun getUpNextRadio(song: Song): List<Song> {
         val vid = song.effectiveVideoId ?: ytMusic.resolvePlayableVideoId(song) ?: return emptyList()
-        return ytMusic.getUpNextRadio(vid)
+        val radio = ytMusic.getUpNextRadio(vid)
+        return if (radio.isNotEmpty()) radio else ytMusic.searchFallbackRadio(song)
+    }
+
+    suspend fun searchFallbackRadio(song: Song): List<Song> {
+        return ytMusic.searchFallbackRadio(song)
+    }
+
+    suspend fun resolveOriginUrl(song: Song): String? = withContext(Dispatchers.IO) {
+        val dbEntry = dao.getSongById(song.id)
+        val vid = dbEntry?.youtubeVideoId
+            ?: song.effectiveVideoId
+            ?: ytMusic.resolvePlayableVideoId(song)
+        if (!vid.isNullOrBlank()) {
+            return@withContext "https://www.youtube.com/watch?v=$vid"
+        }
+        if (song.id.startsWith("sp:")) {
+            val spId = song.id.removePrefix("sp:")
+            if (spId.isNotBlank()) {
+                return@withContext "https://open.spotify.com/track/$spId"
+            }
+        }
+        null
     }
 
     suspend fun fetchArtistAvatarUrls(names: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
@@ -206,8 +240,10 @@ class MusicRepository(
 
         if (!forceRefresh && !tryAlternateVideo && avoidExtension == null) {
             freshPlaybackCache[song.id]?.let { cached ->
-                if (System.currentTimeMillis() - cached.resolvedAtMs < TimeUnit.MINUTES.toMillis(20)) {
+                if (cached.isStillValid()) {
                     return@withContext cached
+                } else {
+                    freshPlaybackCache.remove(song.id)
                 }
             }
         }
@@ -244,7 +280,8 @@ class MusicRepository(
             song = updatedSong,
             sourceUrlOrPath = stream.url,
             cacheKey = "track_${updatedSong.id}_$ext",
-            extension = ext
+            extension = ext,
+            headers = stream.headers
         )
         freshPlaybackCache[updatedSong.id] = result
         result

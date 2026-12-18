@@ -21,9 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -228,7 +232,7 @@ fun SongRowItem(
                     if (isCurrentlyPlaying) palette.secondaryContainer.copy(alpha = 0.72f)
                     else Color.Transparent
                 )
-                .expressiveTouchReactive(onClick = onClick)
+                .expressiveTouchReactive(onLongClick = onMoreClick, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -360,6 +364,8 @@ fun SongOptionsSheet(
     onDownloadOrDelete: () -> Unit,
     onDownloadLocallyMp3: () -> Unit = {},
     onCreateRingtone: () -> Unit,
+    onShareSong: () -> Unit = {},
+    onOpenOriginalSource: () -> Unit = {},
     onHideSong: () -> Unit = {},
     onBlacklistSong: () -> Unit = {},
     extraRemoveFromPlaylistLabel: String? = null,
@@ -369,13 +375,15 @@ fun SongOptionsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
@@ -435,15 +443,26 @@ fun SongOptionsSheet(
                 onDismiss()
                 onDownloadLocallyMp3()
             }
-            SheetOptionRow(Icons.Rounded.ContentCut, "Trim Ringtone / Export MP3") {
+            SheetOptionRow(Icons.Rounded.ContentCut, "Set Ringtone / Trim MP3") {
                 onDismiss()
                 onCreateRingtone()
+            }
+            SheetOptionRow(Icons.Rounded.Share, "Share Music Link") {
+                onDismiss()
+                onShareSong()
+            }
+            SheetOptionRow(
+                Icons.AutoMirrored.Rounded.OpenInNew,
+                if (song.effectiveVideoId != null) "Open Original YouTube Video" else "Open Original Source"
+            ) {
+                onDismiss()
+                onOpenOriginalSource()
             }
             SheetOptionRow(Icons.Rounded.VisibilityOff, "Hide This Track") {
                 onHideSong()
                 onDismiss()
             }
-            SheetOptionRow(Icons.Rounded.Block, "Blacklist Music") {
+            SheetOptionRow(Icons.Rounded.Block, "Block This Song") {
                 onBlacklistSong()
                 onDismiss()
             }
@@ -628,8 +647,9 @@ fun DownloadModeSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(

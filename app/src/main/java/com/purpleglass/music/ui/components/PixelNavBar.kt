@@ -1,7 +1,5 @@
 package com.purpleglass.music.ui.components
 
-import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -43,14 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageShader
-import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -65,10 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
 import com.purpleglass.music.ui.theme.SfProFontFamily
+import com.purpleglass.music.ui.theme.frostedGlassSurface
 import com.purpleglass.music.util.Haptics
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.hazeChild
 import kotlin.math.roundToInt
 
 enum class NavTab(val label: String, val icon: ImageVector) {
@@ -120,44 +111,6 @@ fun PixelExpressiveNavBar(
 
     val barShape = RoundedCornerShape(32.dp)
     val pillShape = RoundedCornerShape(26.dp)
-    val frostedTint = if (palette.isDark) {
-        Color(0xFF101710).copy(alpha = 0.58f)
-    } else {
-        Color(0xFFE7F0E7).copy(alpha = 0.64f)
-    }
-    val frostWashBrush = remember(palette.isDark) {
-        Brush.verticalGradient(
-            colors = if (palette.isDark) {
-                listOf(
-                    Color(0x20FFFFFF),
-                    Color(0x09D6E8D6),
-                    Color(0x14000000)
-                )
-            } else {
-                listOf(
-                    Color(0x3DFFFFFF),
-                    Color(0x18FFFFFF),
-                    Color(0x1293B293)
-                )
-            }
-        )
-    }
-    val frostedGrainBrush = remember(palette.isDark) {
-        createFrostedGrainBrush(isDark = palette.isDark)
-    }
-    val glassRimBrush = Brush.verticalGradient(
-        colors = if (palette.isDark) {
-            listOf(
-                Color.White.copy(alpha = 0.22f),
-                palette.outline.copy(alpha = 0.28f)
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = 0.78f),
-                palette.outline.copy(alpha = 0.36f)
-            )
-        }
-    )
 
     Box(
         modifier = modifier.fillMaxWidth(),
@@ -175,31 +128,11 @@ fun PixelExpressiveNavBar(
                     ambientColor = Color.Black.copy(alpha = 0.28f),
                     spotColor = Color.Black.copy(alpha = 0.28f)
                 )
-                .clip(barShape)
-                .let { m ->
-                    if (hazeState != null) {
-                        m.hazeChild(
-                            state = hazeState,
-                            shape = barShape,
-                            style = HazeStyle(
-                                tint = frostedTint,
-                                blurRadius = 36.dp,
-                                noiseFactor = if (palette.isDark) 0.25f else 0.22f
-                            )
-                        )
-                    } else {
-                        m.background(frostedTint)
-                    }
-                }
-                .drawBehind {
-                    // Diffuse sandblasted frost wash + visible high-DPI micro-grain noise texture
-                    drawRect(brush = frostWashBrush)
-                    drawRect(
-                        brush = frostedGrainBrush,
-                        alpha = if (palette.isDark) 0.22f else 0.17f
-                    )
-                }
-                .border(width = 1.dp, brush = glassRimBrush, shape = barShape)
+                .frostedGlassSurface(
+                    shape = barShape,
+                    hazeState = hazeState,
+                    blurRadius = 36.dp
+                )
                 .pointerInput(tabs.size) {
                     awaitPointerEventScope {
                         while (true) {
@@ -329,37 +262,4 @@ fun PixelExpressiveNavBar(
             }
         }
     }
-}
-
-/**
- * Generates a tileable 128x128 monochrome crystalline grain bitmap once so the
- * navigation bar displays authentic sandblasted frosted-glass noise on every device.
- */
-private fun createFrostedGrainBrush(isDark: Boolean): ShaderBrush {
-    val size = 128
-    val pixels = IntArray(size * size)
-    val rng = java.util.Random(if (isDark) 4219L else 7919L)
-    for (i in pixels.indices) {
-        val sample = rng.nextInt(256)
-        // Concentrating subtle salt-and-pepper stipple for crisp frosted grain without harsh banding
-        pixels[i] = when {
-            sample > 188 -> {
-                val a = 24 + (sample - 188) / 2
-                AndroidColor.argb(a.coerceIn(0, 75), 245, 252, 245)
-            }
-            sample < 62 -> {
-                val a = 18 + (62 - sample) / 2
-                AndroidColor.argb(a.coerceIn(0, 65), 8, 16, 8)
-            }
-            else -> AndroidColor.argb(14, 150, 175, 150)
-        }
-    }
-    val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-    return ShaderBrush(
-        ImageShader(
-            image = bmp.asImageBitmap(),
-            tileModeX = TileMode.Repeated,
-            tileModeY = TileMode.Repeated
-        )
-    )
 }

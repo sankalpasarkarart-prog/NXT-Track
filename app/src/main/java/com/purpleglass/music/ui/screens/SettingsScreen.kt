@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
@@ -107,6 +108,7 @@ fun SettingsScreen(
     crossfadeEnabled: Boolean,
     crossfadeSeconds: Int,
     backgroundPlayEnabled: Boolean = true,
+    speakerKillSwitchEnabled: Boolean = false,
     downloadQuality: DownloadQuality,
     blacklistedSongs: List<Song>,
     downloadsSizeBytes: Long,
@@ -118,6 +120,7 @@ fun SettingsScreen(
     onToggleCrossfade: (Boolean) -> Unit,
     onChangeCrossfadeSeconds: (Int) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit = {},
+    onToggleSpeakerKillSwitch: (Boolean) -> Unit = {},
     onSelectQuality: (DownloadQuality) -> Unit,
     eqEnabled: Boolean = false,
     eqSummary: String = "Studio presets & custom bands",
@@ -680,7 +683,85 @@ fun SettingsScreen(
                     }
                 }
 
-                // Blacklist Music
+                // Advanced Section: Speaker Kill Switch
+                item {
+                    ScrollRevealItem(itemKey = "set_adv_hdr", staggerIndex = 5) {
+                        Text(
+                            text = "Advanced",
+                            color = palette.primary,
+                            fontFamily = SatoshiFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+                        )
+                    }
+                }
+
+                item {
+                    ScrollRevealItem(itemKey = "set_speaker_kill_switch", staggerIndex = 5) {
+                        ExpressiveSurface(
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = palette.surface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(if (speakerKillSwitchEnabled) palette.primaryContainer else palette.secondaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BluetoothAudio,
+                                        contentDescription = null,
+                                        tint = if (speakerKillSwitchEnabled) palette.primary else palette.onSecondaryContainer
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Speaker Kill Switch",
+                                        color = palette.textPrimary,
+                                        fontFamily = SatoshiFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp
+                                    )
+                                    Text(
+                                        text = if (speakerKillSwitchEnabled) {
+                                            "Bluetooth / TWS only • Phone speaker playback blocked"
+                                        } else {
+                                            "Play only on connected TWS or Bluetooth devices"
+                                        },
+                                        color = palette.textSecondary,
+                                        fontFamily = SfProFontFamily,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = speakerKillSwitchEnabled,
+                                    onCheckedChange = {
+                                        Haptics.tick(context, view, strong = true)
+                                        onToggleSpeakerKillSwitch(it)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = palette.onPrimary,
+                                        checkedTrackColor = palette.primary,
+                                        uncheckedThumbColor = palette.textSecondary,
+                                        uncheckedTrackColor = palette.surfaceHighest
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Blacklist / Blocked Music
                 item {
                     ScrollRevealItem(itemKey = "set_blacklist", staggerIndex = 6) {
                         ExpressiveSurface(
@@ -1030,11 +1111,11 @@ fun SettingsScreen(
             containerColor = palette.surfaceLow,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
-            title = { Text("Blacklist Music", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold) },
+            title = { Text("Blocked & Blacklisted Music", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold) },
             text = {
                 if (blacklistedSongs.isEmpty()) {
                     Text(
-                        text = "No blacklisted songs. You can blacklist any song from its ⋮ menu so it never appears or plays.",
+                        text = "No blocked songs. Press and hold any song (or tap ⋮) and choose \"Block This Song\" so it never appears or plays.",
                         fontFamily = SfProFontFamily,
                         fontSize = 13.5.sp
                     )

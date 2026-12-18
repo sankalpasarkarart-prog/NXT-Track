@@ -1,8 +1,10 @@
 package com.purpleglass.music
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,6 +21,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutCubic
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -38,6 +41,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -64,8 +74,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.hypot
 import androidx.core.content.ContextCompat
 import com.purpleglass.music.audio.AudioEffectsManager
@@ -92,6 +104,8 @@ import com.purpleglass.music.ui.screens.ProfileScreen
 import com.purpleglass.music.ui.screens.SettingsScreen
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
 import com.purpleglass.music.ui.theme.NextTrackTheme
+import com.purpleglass.music.ui.theme.SatoshiFontFamily
+import com.purpleglass.music.ui.theme.SfProFontFamily
 import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
@@ -299,6 +313,7 @@ private fun NxtTrackMainApp(
     var showMiniQuickMenu by remember { mutableStateOf(false) }
     var showGlobalQueueSheet by remember { mutableStateOf(false) }
     var showGlobalTimerSheet by remember { mutableStateOf(false) }
+    var showSpeakerKillSwitchPopup by remember { mutableStateOf(false) }
 
     val player = viewModel.playerController
     val eqEnabled by viewModel.audioEffectsManager.eqEnabled.collectAsState()
@@ -321,6 +336,7 @@ private fun NxtTrackMainApp(
     val crossfadeEnabled by viewModel.crossfadeEnabled.collectAsState()
     val crossfadeSeconds by viewModel.crossfadeSeconds.collectAsState()
     val backgroundPlayEnabled by viewModel.backgroundPlayEnabled.collectAsState()
+    val speakerKillSwitchEnabled by viewModel.speakerKillSwitchEnabled.collectAsState()
 
     val searchQuery by viewModel.searchQuery.collectAsState()
     val searchSuggestions by viewModel.searchSuggestions.collectAsState()
@@ -374,6 +390,34 @@ private fun NxtTrackMainApp(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
+    LaunchedEffect(Unit) {
+        player.speakerKillSwitchBlocked.collect {
+            showSpeakerKillSwitchPopup = true
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.shareSongEvents.collect { (song, url) ->
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "${song.title} — ${song.artist}")
+                putExtra(Intent.EXTRA_TEXT, "Listen to \"${song.title}\" by ${song.artist}\n$url")
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(shareIntent, "Share Music"))
+            }.onFailure {
+                Toast.makeText(context, "No sharing app found", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.openOriginUrlEvents.collect { url ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure {
+                Toast.makeText(context, "Unable to open original source link", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     // Proper Back Navigation Stack:
     // Lyrics -> Expanded Player -> Profile -> Home Artist/Playlist -> Home Search -> Previous Tab -> Exit only at Home root
@@ -401,12 +445,32 @@ private fun NxtTrackMainApp(
     var miniArtBounds by remember { mutableStateOf(Rect.Zero) }
     val playerMorphProgress = remember { Animatable(0f) }
     val navHazeState = remember { HazeState() }
+    val hasModalOverlay = sheetSong != null ||
+        downloadModeSong != null ||
+        showEqualizerSheet ||
+        showOutputSheet ||
+        showMiniQuickMenu ||
+        showGlobalQueueSheet ||
+        showGlobalTimerSheet ||
+        playlistPickerSong != null ||
+        ringtoneState.song != null ||
+        showSpeakerKillSwitchPopup
+    val modalBgBlur by animateDpAsState(
+        targetValue = if (hasModalOverlay) 10.dp else 0.dp,
+        animationSpec = tween(220, easing = EaseInOutCubic),
+        label = "modalBgBlur"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { coords -> rootBounds = coords.boundsInRoot() }
             .background(palette.background)
+            .then(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modalBgBlur > 0.2.dp) {
+                    Modifier.blur(modalBgBlur)
+                } else Modifier
+            )
     ) {
         Box(
             modifier = Modifier
@@ -517,6 +581,7 @@ private fun NxtTrackMainApp(
                         crossfadeEnabled = crossfadeEnabled,
                         crossfadeSeconds = crossfadeSeconds,
                         backgroundPlayEnabled = backgroundPlayEnabled,
+                        speakerKillSwitchEnabled = speakerKillSwitchEnabled,
                         downloadQuality = downloadQuality,
                         blacklistedSongs = blacklistedSongs,
                         downloadsSizeBytes = downloadsSizeBytes,
@@ -528,6 +593,7 @@ private fun NxtTrackMainApp(
                         onToggleCrossfade = viewModel::setCrossfadeEnabled,
                         onChangeCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
+                        onToggleSpeakerKillSwitch = viewModel::setSpeakerKillSwitchEnabled,
                         onSelectQuality = viewModel::setDownloadQuality,
                         eqEnabled = eqEnabled,
                         eqSummary = if (eqPresetId == "custom") "Custom tuning" else (AudioEffectsManager.PRESETS.firstOrNull { it.id == eqPresetId }?.name ?: "Active"),
@@ -599,6 +665,7 @@ private fun NxtTrackMainApp(
                             isBuffering = isBuffering,
                             onExpand = { isPlayerExpanded = true },
                             onTogglePlayPause = { player.togglePlayPause() },
+                            hazeState = navHazeState,
                             alphaProvider = {
                                 if (playerMorphProgress.value > 0.0001f || isPlayerExpanded) 0f else 1f
                             },
@@ -671,6 +738,9 @@ private fun NxtTrackMainApp(
             },
             onAddToPlaylist = { s -> playlistPickerSong = s },
             onOpenRingtone = viewModel::openRingtoneMaker,
+            onShareSong = viewModel::shareSong,
+            onOpenOriginalSource = viewModel::openOriginalSource,
+            onRetryLyrics = { s -> viewModel.loadLyricsFor(s, forceRefresh = true) },
             onSelectSleepTimer = { player.setSleepTimer(it) },
             onPlayQueueIndex = { player.playFromQueueIndex(it) },
             onRemoveFromQueue = { player.removeFromQueue(it) },
@@ -700,6 +770,8 @@ private fun NxtTrackMainApp(
             },
             onDownloadLocallyMp3 = { viewModel.downloadLocallyAsMp3(target) },
             onCreateRingtone = { viewModel.openRingtoneMaker(target) },
+            onShareSong = { viewModel.shareSong(target) },
+            onOpenOriginalSource = { viewModel.openOriginalSource(target) },
             onHideSong = { viewModel.hideSong(target) },
             onBlacklistSong = { viewModel.blacklistSong(target) },
             extraRemoveFromPlaylistLabel = if (plId != null) "Remove from this Playlist" else null,
@@ -729,6 +801,8 @@ private fun NxtTrackMainApp(
     if (showOutputSheet) {
         OutputDeviceSheet(
             audioOutputManager = viewModel.audioOutputManager,
+            speakerKillSwitchEnabled = speakerKillSwitchEnabled,
+            onKillSwitchBlocked = { showSpeakerKillSwitchPopup = true },
             onDismiss = { showOutputSheet = false }
         )
     }
@@ -754,7 +828,9 @@ private fun NxtTrackMainApp(
                 onOpenQueue = { showGlobalQueueSheet = true },
                 onOpenEqualizer = { showEqualizerSheet = true },
                 onOpenTimer = { showGlobalTimerSheet = true },
-                onOpenRingtone = { viewModel.openRingtoneMaker(active) }
+                onOpenRingtone = { viewModel.openRingtoneMaker(active) },
+                onShareSong = { viewModel.shareSong(active) },
+                onOpenOriginalSource = { viewModel.openOriginalSource(active) }
             )
         }
     }
@@ -804,6 +880,67 @@ private fun NxtTrackMainApp(
             },
             onSaveRingtone = viewModel::createRingtone,
             onDownloadClipAsMp3 = viewModel::saveClipOrFullLocallyAsMp3
+        )
+    }
+
+    if (showSpeakerKillSwitchPopup) {
+        AlertDialog(
+            onDismissRequest = { showSpeakerKillSwitchPopup = false },
+            containerColor = palette.surfaceLow,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.BluetoothAudio,
+                    contentDescription = null,
+                    tint = palette.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "Bluetooth Device Required",
+                    fontFamily = SatoshiFontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Speaker Kill Switch is turned on, so music can only play on a connected TWS or Bluetooth device. Please connect a Bluetooth device or turn off Speaker Kill Switch in the Settings.",
+                    fontFamily = SfProFontFamily,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSpeakerKillSwitchPopup = false
+                        isLyricsOpen = false
+                        isPlayerExpanded = false
+                        isProfileOpen = false
+                        if (tabHistory.lastOrNull() != NavTab.SETTINGS) {
+                            tabHistory.remove(NavTab.SETTINGS)
+                            tabHistory.add(NavTab.SETTINGS)
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "Open Settings",
+                        color = palette.primary,
+                        fontFamily = SfProFontFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSpeakerKillSwitchPopup = false }) {
+                    Text(
+                        text = "OK",
+                        color = palette.textSecondary,
+                        fontFamily = SfProFontFamily
+                    )
+                }
+            }
         )
     }
 }

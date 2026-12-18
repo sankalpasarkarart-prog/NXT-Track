@@ -94,8 +94,9 @@ fun EqualizerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.surfaceLow,
+        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
         contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(

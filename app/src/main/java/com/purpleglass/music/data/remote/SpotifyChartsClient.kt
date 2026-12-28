@@ -14,6 +14,12 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+data class ChartCountryOption(
+    val code: String,
+    val name: String,
+    val flag: String = ""
+)
+
 class SpotifyChartsClient(
     private val client: OkHttpClient
 ) {
@@ -32,6 +38,71 @@ class SpotifyChartsClient(
                     .getOrDefault(emptyList())
             }
         }
+    }
+
+    suspend fun fetchCountryChart(countryCode: String): List<Song> = withContext(Dispatchers.IO) {
+        val clean = countryCode.trim().lowercase()
+        if (clean.isBlank()) return@withContext emptyList()
+        if (clean == "global") return@withContext fetchLiveChart(ChartRegion.GLOBAL)
+        runCatching { fetchKworbChart("https://kworb.net/spotify/country/${clean}_daily.html", clean) }
+            .getOrDefault(emptyList())
+    }
+
+    companion object {
+        val SUPPORTED_COUNTRIES = listOf(
+            ChartCountryOption("us", "United States"),
+            ChartCountryOption("gb", "United Kingdom"),
+            ChartCountryOption("de", "Germany"),
+            ChartCountryOption("in", "India"),
+            ChartCountryOption("jp", "Japan"),
+            ChartCountryOption("br", "Brazil"),
+            ChartCountryOption("fr", "France"),
+            ChartCountryOption("kr", "South Korea"),
+            ChartCountryOption("ca", "Canada"),
+            ChartCountryOption("au", "Australia"),
+            ChartCountryOption("it", "Italy"),
+            ChartCountryOption("es", "Spain"),
+            ChartCountryOption("mx", "Mexico"),
+            ChartCountryOption("nl", "Netherlands"),
+            ChartCountryOption("se", "Sweden"),
+            ChartCountryOption("no", "Norway"),
+            ChartCountryOption("dk", "Denmark"),
+            ChartCountryOption("fi", "Finland"),
+            ChartCountryOption("pl", "Poland"),
+            ChartCountryOption("tr", "Turkey"),
+            ChartCountryOption("id", "Indonesia"),
+            ChartCountryOption("ph", "Philippines"),
+            ChartCountryOption("th", "Thailand"),
+            ChartCountryOption("vn", "Vietnam"),
+            ChartCountryOption("my", "Malaysia"),
+            ChartCountryOption("sg", "Singapore"),
+            ChartCountryOption("ar", "Argentina"),
+            ChartCountryOption("co", "Colombia"),
+            ChartCountryOption("cl", "Chile"),
+            ChartCountryOption("pe", "Peru"),
+            ChartCountryOption("za", "South Africa"),
+            ChartCountryOption("ng", "Nigeria"),
+            ChartCountryOption("eg", "Egypt"),
+            ChartCountryOption("sa", "Saudi Arabia"),
+            ChartCountryOption("ae", "United Arab Emirates"),
+            ChartCountryOption("il", "Israel"),
+            ChartCountryOption("pk", "Pakistan"),
+            ChartCountryOption("nz", "New Zealand"),
+            ChartCountryOption("ie", "Ireland"),
+            ChartCountryOption("ch", "Switzerland"),
+            ChartCountryOption("at", "Austria"),
+            ChartCountryOption("be", "Belgium"),
+            ChartCountryOption("pt", "Portugal"),
+            ChartCountryOption("gr", "Greece"),
+            ChartCountryOption("cz", "Czech Republic"),
+            ChartCountryOption("hu", "Hungary"),
+            ChartCountryOption("ro", "Romania"),
+            ChartCountryOption("ua", "Ukraine"),
+            ChartCountryOption("tw", "Taiwan"),
+            ChartCountryOption("hk", "Hong Kong")
+        )
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }
 
     private fun fetchSpotifyPublicGlobal(): List<Song> {
@@ -197,10 +268,5 @@ class SpotifyChartsClient(
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .trim()
-    }
-
-    companion object {
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }
 }

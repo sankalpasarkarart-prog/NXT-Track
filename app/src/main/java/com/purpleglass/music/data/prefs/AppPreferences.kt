@@ -81,6 +81,45 @@ class AppPreferences(context: Context) {
     private val _eqLoudnessMb = MutableStateFlow(prefs.getInt(KEY_EQ_LOUDNESS, 0).coerceIn(0, 1200))
     val eqLoudnessMb: StateFlow<Int> = _eqLoudnessMb.asStateFlow()
 
+    private val _glassBlurDp = MutableStateFlow(loadInitialGlassBlur())
+    val glassBlurDp: StateFlow<Float> = _glassBlurDp.asStateFlow()
+
+    private val _glassTintAlpha = MutableStateFlow(loadInitialGlassTint())
+    val glassTintAlpha: StateFlow<Float> = _glassTintAlpha.asStateFlow()
+
+    private val _glassNoiseFactor = MutableStateFlow(prefs.getFloat(KEY_GLASS_NOISE, 0.04f).coerceIn(0f, 0.22f))
+    val glassNoiseFactor: StateFlow<Float> = _glassNoiseFactor.asStateFlow()
+
+    private val _glassRefraction = MutableStateFlow(loadInitialGlassRefraction())
+    val glassRefraction: StateFlow<Float> = _glassRefraction.asStateFlow()
+
+    private fun ensureGlassV26Defaults() {
+        if (!prefs.getBoolean(KEY_GLASS_DEFAULTS_V26, false)) {
+            prefs.edit()
+                .putFloat(KEY_GLASS_BLUR_DP, 12f)
+                .putFloat(KEY_GLASS_TINT_ALPHA, 0.24f)
+                .putFloat(KEY_GLASS_NOISE, 0.04f)
+                .putFloat(KEY_GLASS_REFRACTION, 0.85f)
+                .putBoolean(KEY_GLASS_DEFAULTS_V26, true)
+                .apply()
+        }
+    }
+
+    private fun loadInitialGlassBlur(): Float {
+        ensureGlassV26Defaults()
+        return prefs.getFloat(KEY_GLASS_BLUR_DP, 12f).coerceIn(0f, 44f)
+    }
+
+    private fun loadInitialGlassTint(): Float {
+        ensureGlassV26Defaults()
+        return prefs.getFloat(KEY_GLASS_TINT_ALPHA, 0.24f).coerceIn(0.10f, 0.92f)
+    }
+
+    private fun loadInitialGlassRefraction(): Float {
+        ensureGlassV26Defaults()
+        return prefs.getFloat(KEY_GLASS_REFRACTION, 0.85f).coerceIn(0f, 1f)
+    }
+
     private fun loadEqBands(): List<Int> {
         val raw = prefs.getString(KEY_EQ_BANDS, null) ?: return listOf(0, 0, 0, 0, 0)
         val parsed = raw.split(",").mapNotNull { it.trim().toIntOrNull() }
@@ -312,6 +351,30 @@ class AppPreferences(context: Context) {
         _eqLoudnessMb.value = v
     }
 
+    fun setGlassBlurDp(blurDp: Float) {
+        val v = blurDp.coerceIn(0f, 44f)
+        prefs.edit().putFloat(KEY_GLASS_BLUR_DP, v).apply()
+        _glassBlurDp.value = v
+    }
+
+    fun setGlassTintAlpha(alpha: Float) {
+        val v = alpha.coerceIn(0.10f, 0.92f)
+        prefs.edit().putFloat(KEY_GLASS_TINT_ALPHA, v).apply()
+        _glassTintAlpha.value = v
+    }
+
+    fun setGlassNoiseFactor(noise: Float) {
+        val v = noise.coerceIn(0f, 0.22f)
+        prefs.edit().putFloat(KEY_GLASS_NOISE, v).apply()
+        _glassNoiseFactor.value = v
+    }
+
+    fun setGlassRefraction(refraction: Float) {
+        val v = refraction.coerceIn(0f, 1f)
+        prefs.edit().putFloat(KEY_GLASS_REFRACTION, v).apply()
+        _glassRefraction.value = v
+    }
+
     companion object {
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_DARK_MODE = "dark_mode"
@@ -331,6 +394,11 @@ class AppPreferences(context: Context) {
         private const val KEY_EQ_BASS = "eq_bass_boost"
         private const val KEY_EQ_VIRTUALIZER = "eq_virtualizer"
         private const val KEY_EQ_LOUDNESS = "eq_loudness_mb"
+        private const val KEY_GLASS_BLUR_DP = "glass_blur_dp"
+        private const val KEY_GLASS_TINT_ALPHA = "glass_tint_alpha"
+        private const val KEY_GLASS_NOISE = "glass_noise_factor"
+        private const val KEY_GLASS_REFRACTION = "glass_refraction"
+        private const val KEY_GLASS_DEFAULTS_V26 = "glass_defaults_v26"
         private const val KEY_FIRST_INSTALL_MS = "first_install_ms"
         private const val KEY_SENTENCE_BAG = "sentence_bag"
         private const val KEY_LAST_SENTENCE_IDX = "last_sentence_idx"

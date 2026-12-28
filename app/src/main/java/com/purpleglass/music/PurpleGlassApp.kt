@@ -52,7 +52,7 @@ class PurpleGlassApp : Application() {
             .setConnectTimeoutMs(18_000)
             .setReadTimeoutMs(25_000)
             .setAllowCrossProtocolRedirects(true)
-            .setUserAgent(null)
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
             .setDefaultRequestProperties(
                 mapOf(
                     "Accept-Language" to "en-US,en;q=0.9"

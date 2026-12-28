@@ -149,7 +149,7 @@ class RingtoneMaker(
         ) ?: error("No audio stream available")
 
         val tmpSource = File(tempDir, "src_${videoId}.${stream.extension}")
-        repository.fastDownloadStreamToFile(stream.url, tmpSource) { _ -> }
+        repository.fastDownloadStreamToFile(stream.url, stream.headers, tmpSource) { _ -> }
         return tmpSource
     }
 

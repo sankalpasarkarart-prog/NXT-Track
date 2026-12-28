@@ -16,6 +16,10 @@ import com.purpleglass.music.data.ai.GeneratedPlaylistDraft
 import com.purpleglass.music.data.ai.LocalPlaylistGenerator
 import com.purpleglass.music.data.ai.LocalTasteModel
 import com.purpleglass.music.data.prefs.AppPreferences
+import com.purpleglass.music.data.remote.ExternalPlaylistImporter
+import com.purpleglass.music.data.remote.ExtractedLinkAudio
+import com.purpleglass.music.data.remote.ImportedPlaylistResult
+import com.purpleglass.music.data.remote.LinkAudioExtractor
 import com.purpleglass.music.data.remote.LyricsClient
 import com.purpleglass.music.data.remote.RecommendationSection
 import com.purpleglass.music.data.remote.SearchEverythingResult
@@ -98,6 +102,8 @@ class MusicRepository(
     val lyricsClient = LyricsClient(okHttpClient, ytMusic)
     val localTasteModel = LocalTasteModel(ytMusic)
     val localPlaylistGenerator = LocalPlaylistGenerator(ytMusic)
+    val playlistImporter = ExternalPlaylistImporter(okHttpClient, ytMusic)
+    val linkAudioExtractor = LinkAudioExtractor(context, okHttpClient, ytMusic)
     private val spotifyCharts = SpotifyChartsClient(okHttpClient)
     private val freshPlaybackCache = ConcurrentHashMap<String, ResolvedPlayback>()
 
@@ -203,6 +209,16 @@ class MusicRepository(
 
     suspend fun getSpotifyChart(region: ChartRegion): List<Song> {
         return spotifyCharts.fetchLiveChart(region)
+    }
+
+    suspend fun getCountryChart(countryCode: String, countryName: String): List<Song> = withContext(Dispatchers.IO) {
+        val kworb = spotifyCharts.fetchCountryChart(countryCode)
+        if (kworb.isNotEmpty()) return@withContext kworb
+        runCatching {
+            ytMusic.searchSongs("top 50 $countryName songs", limit = 30)
+        }.getOrDefault(emptyList()).mapIndexed { idx, song ->
+            song.copy(chartRank = idx + 1, chartMovement = "•")
+        }
     }
 
     suspend fun isSongBlacklisted(songId: String): Boolean = withContext(Dispatchers.IO) {
@@ -317,7 +333,8 @@ class MusicRepository(
         forceRefresh: Boolean = false,
         preferM4a: Boolean = true,
         tryAlternateVideo: Boolean = false,
-        avoidExtension: String? = null
+        avoidExtension: String? = null,
+        preferNewPipeFallback: Boolean = false
     ): ResolvedPlayback? = withContext(Dispatchers.IO) {
         val dbEntry = dao.getSongById(song.id)
         if (dbEntry?.isBlacklisted == true || song.isBlacklisted) {
@@ -363,13 +380,15 @@ class MusicRepository(
             quality = quality,
             preferM4a = preferM4a,
             forceRefresh = forceRefresh,
-            avoidExtension = avoidExtension
+            avoidExtension = avoidExtension,
+            preferNewPipeFallback = preferNewPipeFallback || forceRefresh
         ) ?: ytMusic.resolveStreamUrl(
             videoId = videoId,
             quality = quality,
             preferM4a = !preferM4a,
             forceRefresh = true,
-            avoidExtension = null
+            avoidExtension = null,
+            preferNewPipeFallback = !preferNewPipeFallback
         ) ?: return@withContext null
 
         val ext = stream.extension.ifBlank { if (stream.isM4a) "m4a" else "webm" }.lowercase()
@@ -390,8 +409,12 @@ class MusicRepository(
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun invalidatePlaybackCache(song: Song) {
-        val lastExt = freshPlaybackCache.remove(song.id)?.extension
+    fun invalidatePlaybackCache(song: Song, markClientFailed: Boolean = true) {
+        val removed = freshPlaybackCache.remove(song.id)
+        val lastExt = removed?.extension
+        if (markClientFailed && removed != null) {
+            ytMusic.markStreamClientFailed(removed.sourceUrlOrPath)
+        }
         song.youtubeVideoId?.let { ytMusic.invalidateStreamCache(it) }
         song.effectiveVideoId?.let { ytMusic.invalidateStreamCache(it) }
         runCatching {
@@ -494,7 +517,9 @@ class MusicRepository(
         targetCount: Int,
         localLibraryPool: List<Song>,
         blacklistedIds: Set<String>,
-        hiddenIds: Set<String>
+        hiddenIds: Set<String>,
+        selectedMood: String? = null,
+        selectedLanguage: String? = null
     ): Pair<Long, GeneratedPlaylistDraft> = withContext(Dispatchers.IO) {
         val draft = localPlaylistGenerator.generatePlaylist(
             playlistName = name,
@@ -504,7 +529,9 @@ class MusicRepository(
             preferredLanguages = prefs.preferredLanguages.value,
             preferredArtists = prefs.preferredArtists.value,
             blacklistedIds = blacklistedIds,
-            hiddenIds = hiddenIds
+            hiddenIds = hiddenIds,
+            selectedMood = selectedMood,
+            selectedLanguage = selectedLanguage
         )
         val playlistId = dao.insertPlaylist(PlaylistEntity(name = name.trim()))
         draft.songs.forEach { song ->
@@ -512,6 +539,20 @@ class MusicRepository(
             dao.addSongToPlaylist(PlaylistSongCrossRef(playlistId = playlistId, songId = song.id))
         }
         playlistId to draft
+    }
+
+    suspend fun importExternalPlaylist(
+        rawInput: String,
+        overrideName: String? = null
+    ): Result<Pair<Long, ImportedPlaylistResult>> = withContext(Dispatchers.IO) {
+        playlistImporter.importFromInput(rawInput, overrideName).map { imported ->
+            val playlistId = dao.insertPlaylist(PlaylistEntity(name = imported.playlistName.trim()))
+            imported.songs.forEach { song ->
+                dao.upsertPreservingState(SongEntity.fromModel(song))
+                dao.addSongToPlaylist(PlaylistSongCrossRef(playlistId = playlistId, songId = song.id))
+            }
+            playlistId to imported
+        }
     }
 
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
@@ -537,49 +578,121 @@ class MusicRepository(
             updateProgress(song.id, 0.04f, "Locating audio...")
 
             val dbEntry = dao.getSongById(song.id)
-            val videoId = dbEntry?.youtubeVideoId
+            val primaryVid = dbEntry?.youtubeVideoId
                 ?: ytMusic.resolvePlayableVideoId(song)
                 ?: error("Could not locate track on YouTube Music")
 
-            val stream = ytMusic.resolveStreamUrl(videoId, quality = quality, preferM4a = true)
-                ?: error("Audio stream unavailable")
-
             val safeId = song.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            val targetFile = File(offlineVaultDir, "${safeId}.${stream.extension}")
             val tempFile = File(offlineVaultDir, "${safeId}.part")
-            if (tempFile.exists()) tempFile.delete()
 
-            val probeReq = Request.Builder()
-                .url(stream.url)
-                .header("User-Agent", STREAM_UA)
-                .header("Range", "bytes=0-0")
-                .build()
+            data class DlAttempt(
+                val videoId: String,
+                val preferM4a: Boolean,
+                val forceRefresh: Boolean,
+                val avoidExt: String? = null
+            )
 
-            var totalBytes = -1L
-            var supportsRange = false
-            okHttpClient.newCall(probeReq).execute().use { probeResp ->
-                if (probeResp.code == 206) {
-                    supportsRange = true
-                    val contentRange = probeResp.header("Content-Range")
-                    totalBytes = contentRange?.substringAfterLast("/")?.toLongOrNull() ?: -1L
-                } else if (probeResp.isSuccessful) {
-                    totalBytes = probeResp.body?.contentLength() ?: -1L
+            val attempts = listOf(
+                DlAttempt(primaryVid, preferM4a = true, forceRefresh = false),
+                DlAttempt(primaryVid, preferM4a = false, forceRefresh = true, avoidExt = "m4a"),
+                DlAttempt(primaryVid, preferM4a = true, forceRefresh = true)
+            )
+
+            var lastError: Throwable? = null
+            var chosenExt = "m4a"
+            var usedVideoId = primaryVid
+            var downloadedOk = false
+
+            suspend fun tryDownload(att: DlAttempt): Boolean {
+                if (tempFile.exists()) tempFile.delete()
+                val stream = ytMusic.resolveStreamUrl(
+                    videoId = att.videoId,
+                    quality = quality,
+                    preferM4a = att.preferM4a,
+                    forceRefresh = att.forceRefresh,
+                    avoidExtension = att.avoidExt
+                ) ?: return false
+
+                val headers = stream.headers.ifEmpty { mapOf("User-Agent" to STREAM_UA) }
+                val probeReq = Request.Builder()
+                    .url(stream.url)
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .header("Range", "bytes=0-0")
+                    .build()
+
+                var totalBytes = -1L
+                var supportsRange = false
+                runCatching {
+                    okHttpClient.newCall(probeReq).execute().use { probeResp ->
+                        if (probeResp.code == 206) {
+                            supportsRange = true
+                            val contentRange = probeResp.header("Content-Range")
+                            totalBytes = contentRange?.substringAfterLast("/")?.toLongOrNull() ?: -1L
+                        } else if (probeResp.isSuccessful) {
+                            totalBytes = probeResp.body?.contentLength() ?: -1L
+                        }
+                    }
+                }
+
+                val okRange = if (supportsRange && totalBytes > 512L * 1024L) {
+                    runCatching {
+                        downloadParallelRanges(song.id, stream.url, headers, tempFile, totalBytes)
+                    }.isSuccess
+                } else {
+                    false
+                }
+
+                if (!okRange) {
+                    if (tempFile.exists()) tempFile.delete()
+                    downloadSingleStream(song.id, stream.url, headers, tempFile)
+                }
+
+                if (tempFile.exists() && tempFile.length() > 32L * 1024L) {
+                    chosenExt = stream.extension.ifBlank { if (stream.isM4a) "m4a" else "webm" }
+                    usedVideoId = att.videoId
+                    return true
+                }
+                return false
+            }
+
+            for (att in attempts) {
+                val res = runCatching { tryDownload(att) }
+                if (res.getOrDefault(false)) {
+                    downloadedOk = true
+                    break
+                }
+                lastError = res.exceptionOrNull()
+            }
+
+            if (!downloadedOk) {
+                val fallbackVid = ytMusic.findAlternateVideoId(song, excludeVideoId = primaryVid)
+                if (!fallbackVid.isNullOrBlank()) {
+                    for (preferM4a in listOf(true, false)) {
+                        val res = runCatching {
+                            tryDownload(DlAttempt(fallbackVid, preferM4a = preferM4a, forceRefresh = true))
+                        }
+                        if (res.getOrDefault(false)) {
+                            downloadedOk = true
+                            break
+                        }
+                        lastError = res.exceptionOrNull()
+                    }
                 }
             }
 
-            if (supportsRange && totalBytes > 512L * 1024L) {
-                downloadParallelRanges(song.id, stream.url, tempFile, totalBytes)
-            } else {
-                downloadSingleStream(song.id, stream.url, tempFile)
+            if (!downloadedOk) {
+                if (tempFile.exists()) tempFile.delete()
+                throw (lastError ?: IllegalStateException("Audio stream unavailable"))
             }
 
+            val targetFile = File(offlineVaultDir, "${safeId}.${chosenExt}")
             if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
             }
 
-            val updatedSong = song.copy(youtubeVideoId = videoId)
+            val updatedSong = song.copy(youtubeVideoId = usedVideoId)
             dao.upsertPreservingState(SongEntity.fromModel(updatedSong))
             dao.setDownloaded(
                 id = song.id,
@@ -618,7 +731,7 @@ class MusicRepository(
                 val safeId = song.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
                 val partFile = File(tempDir, "${safeId}.${stream.extension}")
                 if (partFile.exists()) partFile.delete()
-                fastDownloadStreamToFile(stream.url, partFile) { p ->
+                fastDownloadStreamToFile(stream.url, stream.headers, partFile) { p ->
                     updateProgress(song.id, (p * 0.50f).coerceIn(0.05f, 0.50f), "Downloading audio...")
                 }
                 partFile
@@ -749,6 +862,7 @@ class MusicRepository(
     private suspend fun downloadParallelRanges(
         songId: String,
         url: String,
+        headers: Map<String, String>,
         tempFile: File,
         totalBytes: Long
     ) = coroutineScope {
@@ -777,7 +891,7 @@ class MusicRepository(
                         val range = chunkQueue.poll() ?: break
                         val req = Request.Builder()
                             .url(url)
-                            .header("User-Agent", STREAM_UA)
+                            .apply { headers.forEach { (k, v) -> header(k, v) } }
                             .header("Range", "bytes=${range.first}-${range.second}")
                             .build()
 
@@ -803,69 +917,83 @@ class MusicRepository(
 
     suspend fun fastDownloadStreamToFile(
         url: String,
+        headers: Map<String, String> = emptyMap(),
         targetFile: File,
         onProgress: (Float) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
+        val effHeaders = headers.ifEmpty { mapOf("User-Agent" to STREAM_UA) }
         val probeReq = Request.Builder()
             .url(url)
-            .header("User-Agent", STREAM_UA)
+            .apply { effHeaders.forEach { (k, v) -> header(k, v) } }
             .header("Range", "bytes=0-0")
             .build()
 
         var totalBytes = -1L
         var supportsRange = false
-        okHttpClient.newCall(probeReq).execute().use { probeResp ->
-            if (probeResp.code == 206) {
-                supportsRange = true
-                val contentRange = probeResp.header("Content-Range")
-                totalBytes = contentRange?.substringAfterLast("/")?.toLongOrNull() ?: -1L
-            } else if (probeResp.isSuccessful) {
-                totalBytes = probeResp.body?.contentLength() ?: -1L
+        runCatching {
+            okHttpClient.newCall(probeReq).execute().use { probeResp ->
+                if (probeResp.code == 206) {
+                    supportsRange = true
+                    val contentRange = probeResp.header("Content-Range")
+                    totalBytes = contentRange?.substringAfterLast("/")?.toLongOrNull() ?: -1L
+                } else if (probeResp.isSuccessful) {
+                    totalBytes = probeResp.body?.contentLength() ?: -1L
+                }
             }
         }
 
-        if (supportsRange && totalBytes > 384L * 1024L) {
-            RandomAccessFile(targetFile, "rw").use { raf -> raf.setLength(totalBytes) }
-            val chunkSize = 512L * 1024L
-            val ranges = mutableListOf<Pair<Long, Long>>()
-            var start = 0L
-            while (start < totalBytes) {
-                val end = minOf(start + chunkSize - 1L, totalBytes - 1L)
-                ranges.add(start to end)
-                start = end + 1L
-            }
-            val downloadedCounter = AtomicLong(0L)
-            val chunkQueue = java.util.concurrent.ConcurrentLinkedQueue(ranges)
-            val workers = (0 until 8).map {
-                async(Dispatchers.IO) {
-                    RandomAccessFile(targetFile, "rw").use { raf ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val range = chunkQueue.poll() ?: break
-                            val req = Request.Builder()
-                                .url(url)
-                                .header("User-Agent", STREAM_UA)
-                                .header("Range", "bytes=${range.first}-${range.second}")
-                                .build()
-                            okHttpClient.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) error("Chunk failed (HTTP ${resp.code})")
-                                val stream = resp.body?.byteStream() ?: error("Empty chunk")
-                                raf.seek(range.first)
-                                while (true) {
-                                    val read = stream.read(buffer)
-                                    if (read == -1) break
-                                    raf.write(buffer, 0, read)
-                                    val done = downloadedCounter.addAndGet(read.toLong())
-                                    onProgress((done.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+        val okRange = if (supportsRange && totalBytes > 384L * 1024L) {
+            runCatching {
+                RandomAccessFile(targetFile, "rw").use { raf -> raf.setLength(totalBytes) }
+                val chunkSize = 512L * 1024L
+                val ranges = mutableListOf<Pair<Long, Long>>()
+                var start = 0L
+                while (start < totalBytes) {
+                    val end = minOf(start + chunkSize - 1L, totalBytes - 1L)
+                    ranges.add(start to end)
+                    start = end + 1L
+                }
+                val downloadedCounter = AtomicLong(0L)
+                val chunkQueue = java.util.concurrent.ConcurrentLinkedQueue(ranges)
+                val workers = (0 until 6).map {
+                    async(Dispatchers.IO) {
+                        RandomAccessFile(targetFile, "rw").use { raf ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val range = chunkQueue.poll() ?: break
+                                val req = Request.Builder()
+                                    .url(url)
+                                    .apply { effHeaders.forEach { (k, v) -> header(k, v) } }
+                                    .header("Range", "bytes=${range.first}-${range.second}")
+                                    .build()
+                                okHttpClient.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) error("Chunk failed (HTTP ${resp.code})")
+                                    val stream = resp.body?.byteStream() ?: error("Empty chunk")
+                                    raf.seek(range.first)
+                                    while (true) {
+                                        val read = stream.read(buffer)
+                                        if (read == -1) break
+                                        raf.write(buffer, 0, read)
+                                        val done = downloadedCounter.addAndGet(read.toLong())
+                                        onProgress((done.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            workers.awaitAll()
+                workers.awaitAll()
+            }.isSuccess
         } else {
-            val req = Request.Builder().url(url).header("User-Agent", STREAM_UA).build()
+            false
+        }
+
+        if (!okRange) {
+            if (targetFile.exists()) targetFile.delete()
+            val req = Request.Builder()
+                .url(url)
+                .apply { effHeaders.forEach { (k, v) -> header(k, v) } }
+                .build()
             okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
                 val body = resp.body ?: error("Empty audio")
@@ -887,10 +1015,15 @@ class MusicRepository(
         }
     }
 
-    private fun downloadSingleStream(songId: String, url: String, tempFile: File) {
+    private fun downloadSingleStream(
+        songId: String,
+        url: String,
+        headers: Map<String, String>,
+        tempFile: File
+    ) {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", STREAM_UA)
+            .apply { headers.forEach { (k, v) -> header(k, v) } }
             .build()
 
         okHttpClient.newCall(req).execute().use { resp ->
@@ -915,6 +1048,23 @@ class MusicRepository(
         }
     }
 
+    suspend fun downloadAudioFromLink(
+        rawUrl: String,
+        onStatus: (String) -> Unit = {}
+    ): Result<ExtractedLinkAudio> = withContext(Dispatchers.IO) {
+        val res = linkAudioExtractor.extractAndSave(rawUrl, prefs.downloadQuality.value, onStatus)
+        res.onSuccess { extracted ->
+            dao.upsertPreservingState(SongEntity.fromModel(extracted.song))
+            dao.setDownloaded(
+                id = extracted.song.id,
+                localPath = extracted.outputFile.absolutePath,
+                quality = extracted.song.downloadQuality ?: "Link Audio",
+                sizeBytes = extracted.outputFile.length()
+            )
+        }
+        res
+    }
+
     suspend fun removeDownloadedSong(songId: String) = withContext(Dispatchers.IO) {
         val entity = dao.getSongById(songId)
         entity?.localPath?.let { path ->
@@ -926,6 +1076,10 @@ class MusicRepository(
     suspend fun deleteAllDownloadedSongs(): Long = withContext(Dispatchers.IO) {
         val bytes = calculateDownloadsSizeBytes()
         offlineVaultDir.listFiles()?.forEach { file ->
+            if (file.name != ".nomedia") file.delete()
+        }
+        val linkDir = File(context.filesDir, "link_downloads")
+        linkDir.listFiles()?.forEach { file ->
             if (file.name != ".nomedia") file.delete()
         }
         dao.clearAllDownloads()
@@ -945,9 +1099,13 @@ class MusicRepository(
     }
 
     fun calculateDownloadsSizeBytes(): Long {
-        return offlineVaultDir.listFiles()
+        val vaultBytes = offlineVaultDir.listFiles()
             ?.filter { it.isFile && it.name != ".nomedia" }
             ?.sumOf { it.length() } ?: 0L
+        val linkBytes = File(context.filesDir, "link_downloads").listFiles()
+            ?.filter { it.isFile && it.name != ".nomedia" }
+            ?.sumOf { it.length() } ?: 0L
+        return vaultBytes + linkBytes
     }
 
     fun calculateCacheSizeBytes(): Long {

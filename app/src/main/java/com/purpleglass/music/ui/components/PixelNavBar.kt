@@ -123,15 +123,14 @@ fun PixelExpressiveNavBar(
                 .height(66.dp)
                 .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .shadow(
-                    elevation = if (palette.isDark) 10.dp else 5.dp,
+                    elevation = if (palette.isDark) 10.dp else 2.dp,
                     shape = barShape,
-                    ambientColor = Color.Black.copy(alpha = 0.28f),
-                    spotColor = Color.Black.copy(alpha = 0.28f)
+                    ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.08f),
+                    spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.08f)
                 )
                 .frostedGlassSurface(
                     shape = barShape,
-                    hazeState = hazeState,
-                    blurRadius = 36.dp
+                    hazeState = hazeState
                 )
                 .pointerInput(tabs.size) {
                     awaitPointerEventScope {
@@ -192,7 +191,8 @@ fun PixelExpressiveNavBar(
                 val totalWidthPx = with(density) { maxWidth.toPx() }
                 val slotWidth = maxWidth / tabs.size
                 val slotWidthPx = totalWidthPx / tabs.size
-                val offsetX = (animatedFraction * slotWidthPx).roundToInt()
+                val maxOffsetPx = (totalWidthPx - slotWidthPx).roundToInt().coerceAtLeast(0)
+                val offsetX = (animatedFraction * slotWidthPx).roundToInt().coerceIn(0, maxOffsetPx)
 
                 Box(
                     modifier = Modifier
@@ -204,7 +204,7 @@ fun PixelExpressiveNavBar(
                             scaleY = indicatorScale
                         }
                         .clip(pillShape)
-                        .background(palette.primaryContainer.copy(alpha = if (palette.isDark) 0.86f else 0.90f))
+                        .background(palette.primaryContainer.copy(alpha = if (palette.isDark) 0.68f else 0.72f))
                         .border(
                             width = 0.8.dp,
                             color = palette.primary.copy(alpha = if (palette.isDark) 0.24f else 0.16f),

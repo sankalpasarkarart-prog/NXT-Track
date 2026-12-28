@@ -82,6 +82,27 @@ class YouTubeMusicEngine(
     }
 
     private val streamCache = ConcurrentHashMap<String, ResolvedStream>()
+    private val failedClientCooldownUntil = ConcurrentHashMap<String, Long>()
+
+    fun markStreamClientFailed(streamUrl: String?) {
+        if (streamUrl.isNullOrBlank()) return
+        val clientTag = when {
+            streamUrl.contains("c=ANDROID_VR", ignoreCase = true) -> "ANDROID_VR"
+            streamUrl.contains("c=IOS", ignoreCase = true) -> "IOS"
+            else -> return
+        }
+        // Cool down broken InnerTube client for 3 minutes so playback skips straight to healthy clients
+        failedClientCooldownUntil[clientTag] = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(3)
+    }
+
+    private fun isClientCooledDown(clientTag: String): Boolean {
+        val until = failedClientCooldownUntil[clientTag] ?: return false
+        if (System.currentTimeMillis() >= until) {
+            failedClientCooldownUntil.remove(clientTag)
+            return false
+        }
+        return true
+    }
 
     suspend fun getSearchSuggestions(query: String): SearchSuggestionBundle = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -724,9 +745,10 @@ class YouTubeMusicEngine(
         quality: DownloadQuality = DownloadQuality.HIGH,
         preferM4a: Boolean = false,
         forceRefresh: Boolean = false,
-        avoidExtension: String? = null
+        avoidExtension: String? = null,
+        preferNewPipeFallback: Boolean = false
     ): ResolvedStream? = withContext(Dispatchers.IO) {
-        val cacheKey = "$videoId:${quality.name}:$preferM4a:${avoidExtension.orEmpty()}"
+        val cacheKey = "$videoId:${quality.name}:$preferM4a:${avoidExtension.orEmpty()}:$preferNewPipeFallback"
         if (!forceRefresh) {
             streamCache[cacheKey]?.let { cached ->
                 if (cached.isStillValid()) {
@@ -739,22 +761,36 @@ class YouTubeMusicEngine(
             invalidateStreamCache(videoId)
         }
 
-        // 1. Fast InnerTube direct player API (~250-500ms vs 4-8s NewPipe HTML+JS parse)
-        val fastStream = resolveViaInnerTubePlayer(
-            videoId = videoId,
-            quality = quality,
-            preferM4a = preferM4a,
-            avoidExtension = avoidExtension
-        )
-        if (fastStream != null) {
-            streamCache[cacheKey] = fastStream
-            return@withContext fastStream
+        // 1. Fast InnerTube direct player API (unless caller explicitly requested NewPipe fallback)
+        if (!preferNewPipeFallback) {
+            val fastStream = resolveViaInnerTubePlayer(
+                videoId = videoId,
+                quality = quality,
+                preferM4a = preferM4a,
+                avoidExtension = avoidExtension
+            )
+            if (fastStream != null) {
+                streamCache[cacheKey] = fastStream
+                return@withContext fastStream
+            }
         }
 
-        // 2. Fallback: NewPipeExtractor full watch-page + JS signature decipher
+        // 2. NewPipeExtractor full watch-page + JS signature decipher (most resilient fallback)
         val info = runCatching {
             StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull() ?: if (preferNewPipeFallback) {
+            // Last resort if NewPipe returned null: try InnerTube anyway
+            val fallbackIt = resolveViaInnerTubePlayer(
+                videoId = videoId,
+                quality = quality,
+                preferM4a = preferM4a,
+                avoidExtension = avoidExtension
+            )
+            if (fallbackIt != null) streamCache[cacheKey] = fallbackIt
+            return@withContext fallbackIt
+        } else {
+            return@withContext null
+        }
 
         val allAudioStreams = info.audioStreams.filter {
             it.content.isNotBlank() && it.content.startsWith("http", ignoreCase = true)
@@ -806,18 +842,20 @@ class YouTubeMusicEngine(
         preferM4a: Boolean,
         avoidExtension: String?
     ): ResolvedStream? {
-        // Try ANDROID_VR first, then IOS — both return direct unciphered adaptiveFormats URLs
-        val clients = listOf(
-            Triple("ANDROID_VR", "1.60.19", "28") to ANDROID_VR_UA,
-            Triple("IOS", "19.29.1", "5") to IOS_UA
+        // Try non-cooled-down clients first: ANDROID_VR, then IOS (current versions)
+        val allClients = listOf(
+            Triple("ANDROID_VR", "1.62.27", "28") to ANDROID_VR_UA,
+            Triple("IOS", "20.10.4", "5") to IOS_UA
         )
+        val clients = allClients.filterNot { isClientCooledDown(it.first.first) }
+        if (clients.isEmpty()) return null
         for ((meta, ua) in clients) {
             val (cName, cVer, cId) = meta
             val clientObj = JSONObject().apply {
                 put("clientName", cName)
                 put("clientVersion", cVer)
                 put("hl", "en")
-                put("gl", "IN")
+                put("gl", "US")
                 if (cName == "ANDROID_VR") {
                     put("deviceMake", "Oculus")
                     put("deviceModel", "Quest 3")
@@ -828,7 +866,7 @@ class YouTubeMusicEngine(
                     put("deviceMake", "Apple")
                     put("deviceModel", "iPhone16,2")
                     put("osName", "iPhone")
-                    put("osVersion", "17.5.1.21F90")
+                    put("osVersion", "18.3.2.22D82")
                 }
             }
             val payload = JSONObject().apply {
@@ -913,8 +951,11 @@ class YouTubeMusicEngine(
         return when {
             url.contains("c=IOS", ignoreCase = true) -> mapOf("User-Agent" to IOS_UA)
             url.contains("c=ANDROID_VR", ignoreCase = true) -> mapOf("User-Agent" to ANDROID_VR_UA)
+            url.contains("c=VISIONOS", ignoreCase = true) -> mapOf(
+                "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.0 Safari/605.1.15"
+            )
             url.contains("c=ANDROID", ignoreCase = true) -> mapOf(
-                "User-Agent" to "com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip"
+                "User-Agent" to "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
             )
             else -> mapOf(
                 "User-Agent" to CHROME_UA,
@@ -1604,9 +1645,9 @@ class YouTubeMusicEngine(
         private const val CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         private const val ANDROID_VR_UA =
-            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)"
         private const val IOS_UA =
-            "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
         fun upgradeArtworkUrl(rawUrl: String, videoId: String? = null): String {
             if (rawUrl.isBlank()) {

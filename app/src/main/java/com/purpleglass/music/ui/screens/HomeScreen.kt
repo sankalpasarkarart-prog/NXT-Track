@@ -181,7 +181,9 @@ fun HomeScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
         val sidePad = if (isWide) 28.dp else 18.dp
-        val cardWidth = if (isWide) 168.dp else 148.dp
+        val shelfSpacing = 14.dp
+        // Spacious 2-cards-visible horizontal shelf with subtle peek of the 3rd card
+        val cardWidth = if (isWide) 174.dp else 158.dp
 
         val viewMode = when {
             selectedRemotePlaylist != null -> 2
@@ -252,7 +254,7 @@ fun HomeScreen(
                             start = sidePad,
                             end = sidePad
                         ),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // Stage 1 -> 2 -> 3: Greeting, Name, Motivational Sentence + Incognito Toggle
                         item {
@@ -267,9 +269,10 @@ fun HomeScreen(
                                             Text(
                                                 text = "$greeting,",
                                                 color = palette.textSecondary,
-                                                fontFamily = SfProFontFamily,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Medium
+                                                fontFamily = SatoshiFontFamily,
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = (-0.2).sp
                                             )
                                         }
                                         SequencedElement(visible = introStage >= 2) {
@@ -277,8 +280,9 @@ fun HomeScreen(
                                                 text = userName,
                                                 color = palette.textPrimary,
                                                 fontFamily = SatoshiFontFamily,
-                                                fontSize = 31.sp,
-                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 32.sp,
+                                                fontWeight = FontWeight.Black,
+                                                letterSpacing = (-0.6).sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -675,7 +679,7 @@ fun HomeScreen(
                                                 song = song,
                                                 isCurrentlyPlaying = song.id == currentPlayingId,
                                                 downloadProgress = downloadsInProgress[song.id],
-                                                onClick = { onPlaySong(song, searchResults) },
+                                                onClick = { onPlaySong(song, emptyList()) },
                                                 onToggleLike = { onToggleLike(song) },
                                                 onMoreClick = { onMoreSongOptions(song) }
                                             )
@@ -733,16 +737,14 @@ fun HomeScreen(
 
                                 if (recentSongs.isNotEmpty()) {
                                     item {
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         ScrollRevealItem(itemKey = "home_rec_hdr", staggerIndex = 0) {
-                                            SectionTitle(
-                                                title = "Recently Played",
-                                                subtitle = "Pick up right where you left off"
-                                            )
+                                            SectionTitle(title = "Recently Played")
                                         }
                                     }
                                     item {
                                         ScrollRevealItem(itemKey = "home_rec_row", staggerIndex = 1) {
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(shelfSpacing)) {
                                                 itemsIndexed(recentSongs, key = { _, s -> "rec_${s.id}" }) { idx, song ->
                                                     ScrollRevealItem(itemKey = "rec_tile_${song.id}", staggerIndex = idx % 5) {
                                                         PixelAlbumTile(
@@ -773,13 +775,14 @@ fun HomeScreen(
                                 } else {
                                     recommendationSections.forEachIndexed { secIdx, section ->
                                         item(key = "sec_hdr_${section.title}") {
+                                            Spacer(modifier = Modifier.height(10.dp))
                                             ScrollRevealItem(itemKey = "sec_hdr_${section.title}", staggerIndex = 1 + secIdx) {
-                                                SectionTitle(title = section.title, subtitle = section.subtitle)
+                                                SectionTitle(title = section.title)
                                             }
                                         }
                                         item(key = "sec_row_${section.title}") {
                                             ScrollRevealItem(itemKey = "sec_row_${section.title}", staggerIndex = 2 + secIdx) {
-                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(shelfSpacing)) {
                                                     itemsIndexed(section.songs, key = { _, s -> "${section.title}_${s.id}" }) { idx, song ->
                                                         ScrollRevealItem(itemKey = "tile_${section.title}_${song.id}", staggerIndex = idx % 5) {
                                                             PixelAlbumTile(
@@ -1153,23 +1156,19 @@ private fun RemotePlaylistTile(
 }
 
 @Composable
-private fun SectionTitle(title: String, subtitle: String) {
+private fun SectionTitle(title: String) {
     val palette = LocalEvergreenColors.current
-    Column {
-        Text(
-            text = title,
-            color = palette.textPrimary,
-            fontFamily = SatoshiFontFamily,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = subtitle,
-            color = palette.textMuted,
-            fontFamily = SfProFontFamily,
-            fontSize = 12.5.sp
-        )
-    }
+    Text(
+        text = title,
+        color = palette.textPrimary,
+        fontFamily = SatoshiFontFamily,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+    )
 }
 
 @Composable
@@ -1182,12 +1181,17 @@ private fun PixelAlbumTile(
 ) {
     val palette = LocalEvergreenColors.current
 
+    val isCompact = width < 112.dp
+    val cornerRad = if (isCompact) 13.dp else 18.dp
+    val badgeSize = if (isCompact) 22.dp else 34.dp
+    val badgeIconSize = if (isCompact) 13.dp else 19.dp
+
     Column(
         modifier = Modifier
             .width(width)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(cornerRad))
             .expressiveTouchReactive(onLongClick = onLongClick, onClick = onClick)
-            .padding(2.dp)
+            .padding(1.dp)
     ) {
         Box {
             ArtworkImage(
@@ -1195,33 +1199,34 @@ private fun PixelAlbumTile(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(width),
-                cornerRadius = 18.dp
+                cornerRadius = cornerRad
             )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .size(34.dp)
+                    .padding(if (isCompact) 5.dp else 8.dp)
+                    .size(badgeSize)
                     .clip(CircleShape)
-                    .background(palette.evergreenBrand)
-                    .border(1.dp, palette.primary.copy(alpha = 0.6f), CircleShape),
+                    .background(palette.evergreenBrand.copy(alpha = 0.92f))
+                    .border(0.8.dp, palette.primary.copy(alpha = 0.6f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = "Play",
                     tint = Color(0xFFD6F5D7),
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(badgeIconSize)
                 )
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(if (isCompact) 5.dp else 8.dp))
         Text(
             text = song.title,
             color = if (isPlaying) palette.primary else palette.textPrimary,
             fontFamily = SatoshiFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
+            fontSize = if (isCompact) 11.5.sp else 14.sp,
+            lineHeight = if (isCompact) 13.5.sp else 17.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1229,7 +1234,7 @@ private fun PixelAlbumTile(
             text = song.artist,
             color = palette.textSecondary,
             fontFamily = SfProFontFamily,
-            fontSize = 12.sp,
+            fontSize = if (isCompact) 10.sp else 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

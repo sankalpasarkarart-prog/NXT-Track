@@ -37,10 +37,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -331,9 +337,18 @@ fun Modifier.expressiveTouchReactive(
         )
 }
 
+data class GlassStyleSettings(
+    val blurDp: Float = 12f,
+    val tintAlpha: Float = 0.24f,
+    val noiseFactor: Float = 0.04f,
+    val refraction: Float = 0.85f
+)
+
+val LocalGlassSettings = compositionLocalOf { GlassStyleSettings() }
+
 /**
  * Elastic Rubber-Band Overscroll Container (top & bottom).
- * Pulls smoothly with asymptotic resistance and snaps back with spring physics.
+ * Single critically-damped return spring — zero double-bounce or overshoot oscillation.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -343,23 +358,40 @@ fun RubberBandContainer(
 ) {
     val scope = rememberCoroutineScope()
     val rawPull = remember { Animatable(0f) }
-    val maxPullPx = 150f
+    val settleJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val maxPullPx = 120f
 
     val dampedOffset = remember(rawPull.value) {
         val v = rawPull.value
-        if (abs(v) < 0.5f) 0f else sign(v) * maxPullPx * tanh(abs(v) / 380f)
+        if (abs(v) < 0.5f) 0f else sign(v) * maxPullPx * tanh(abs(v) / 360f)
+    }
+
+    fun settleToRest() {
+        if (abs(rawPull.value) < 0.5f) return
+        settleJob.value?.cancel()
+        settleJob.value = scope.launch {
+            rawPull.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.96f,
+                    stiffness = 380f
+                )
+            )
+            rawPull.snapTo(0f)
+        }
     }
 
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.Drag && rawPull.value != 0f) {
+                    settleJob.value?.cancel()
                     val current = rawPull.value
                     if ((current > 0f && available.y < 0f) || (current < 0f && available.y > 0f)) {
                         val next = current + available.y
                         val consumedY = if (sign(next) != sign(current)) -current else available.y
                         scope.launch {
-                            rawPull.snapTo((current + consumedY).coerceIn(-900f, 900f))
+                            rawPull.snapTo((current + consumedY).coerceIn(-700f, 700f))
                         }
                         return Offset(0f, consumedY)
                     }
@@ -373,8 +405,9 @@ fun RubberBandContainer(
                 source: NestedScrollSource
             ): Offset {
                 if (source == NestedScrollSource.Drag && available.y != 0f) {
+                    settleJob.value?.cancel()
                     scope.launch {
-                        rawPull.snapTo((rawPull.value + available.y * 0.72f).coerceIn(-900f, 900f))
+                        rawPull.snapTo((rawPull.value + available.y * 0.62f).coerceIn(-700f, 700f))
                     }
                     return Offset(0f, available.y)
                 }
@@ -383,30 +416,30 @@ fun RubberBandContainer(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (rawPull.value != 0f) {
+                    settleJob.value?.cancel()
                     rawPull.animateTo(
                         targetValue = 0f,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
+                            dampingRatio = 0.96f,
+                            stiffness = 380f
                         )
                     )
+                    rawPull.snapTo(0f)
                 }
                 return Velocity.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (rawPull.value != 0f || abs(available.y) > 80f) {
-                    val kick = (available.y * 0.03f).coerceIn(-120f, 120f)
-                    if (rawPull.value == 0f && abs(kick) > 8f) {
-                        rawPull.snapTo(kick)
-                    }
+                if (abs(rawPull.value) >= 0.5f) {
+                    settleJob.value?.cancel()
                     rawPull.animateTo(
                         targetValue = 0f,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
+                            dampingRatio = 0.96f,
+                            stiffness = 380f
                         )
                     )
+                    rawPull.snapTo(0f)
                 }
                 return Velocity.Zero
             }
@@ -422,23 +455,15 @@ fun RubberBandContainer(
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent()
-                            if (ev.type == PointerEventType.Release && rawPull.value != 0f) {
-                                scope.launch {
-                                    rawPull.animateTo(
-                                        0f,
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    )
-                                }
+                            if (ev.type == PointerEventType.Release) {
+                                settleToRest()
                             }
                         }
                     }
                 }
                 .graphicsLayer {
                     translationY = dampedOffset
-                    val stretch = 1f + (abs(dampedOffset) / maxPullPx) * 0.025f
+                    val stretch = 1f + (abs(dampedOffset) / maxPullPx) * 0.018f
                     scaleY = stretch
                 },
             content = content
@@ -506,49 +531,144 @@ fun ScrollRevealItem(
 fun Modifier.frostedGlassSurface(
     shape: Shape,
     hazeState: HazeState?,
-    blurRadius: Dp = 24.dp,
-    darkAlpha: Float = 0.66f,
-    lightAlpha: Float = 0.72f,
-    fallbackColor: Color? = null
+    blurRadius: Dp? = null,
+    darkAlpha: Float? = null,
+    lightAlpha: Float? = null,
+    fallbackColor: Color? = null,
+    refractionOverride: Float? = null,
+    drawBorder: Boolean = true
 ): Modifier {
     val palette = LocalEvergreenColors.current
-    val frostedTint = if (palette.isDark) {
-        Color(0xFF101710).copy(alpha = darkAlpha)
+    val glass = LocalGlassSettings.current
+    val liquidBackdrop = LocalLiquidBackdrop.current
+    val effectiveBlur = blurRadius ?: glass.blurDp.dp
+    val effectiveDarkAlpha = (darkAlpha ?: glass.tintAlpha).coerceIn(0.08f, 0.94f)
+    val effectiveLightAlpha = (lightAlpha ?: (glass.tintAlpha * 0.92f)).coerceIn(0.08f, 0.94f)
+    val effectiveNoise = glass.noiseFactor.coerceIn(0f, 0.22f)
+    val refStrength = (refractionOverride ?: glass.refraction).coerceIn(0f, 1f)
+    val effectiveTintAlpha = if (palette.isDark) effectiveDarkAlpha else effectiveLightAlpha
+
+    val frostedBaseColor = if (palette.isDark) {
+        Color(0xFF0E160F)
     } else {
-        Color(0xFFE7F0E7).copy(alpha = lightAlpha)
+        // Subtle green-tinted translucent glass — eliminates harsh white glare in light mode
+        Color(0xFFD6E5D6)
     }
-    val rimBrush = remember(palette.isDark, palette.outline) {
-        Brush.verticalGradient(
-            colors = if (palette.isDark) {
-                listOf(
-                    Color.White.copy(alpha = 0.16f),
-                    palette.outline.copy(alpha = 0.24f)
-                )
-            } else {
-                listOf(
-                    Color.White.copy(alpha = 0.62f),
-                    palette.outline.copy(alpha = 0.30f)
-                )
-            }
-        )
+    val frostedTint = frostedBaseColor.copy(alpha = effectiveTintAlpha)
+
+    val edgeColor = if (palette.isDark) {
+        Color.White.copy(alpha = 0.08f + refStrength * 0.10f)
+    } else {
+        Color(0xFF1E3A25).copy(alpha = 0.06f + refStrength * 0.08f)
+    }
+
+    val useAgsl = hazeState != null &&
+        liquidBackdrop != null &&
+        liquidBackdrop.isSupported &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    val cornerCapDp = when (shape) {
+        androidx.compose.ui.graphics.RectangleShape -> 0.dp
+        RoundedCornerShape(24.dp) -> 24.dp
+        else -> 32.dp
     }
 
     return this
         .clip(shape)
         .let { m ->
-            if (hazeState != null) {
-                m.hazeChild(
-                    state = hazeState,
-                    shape = shape,
-                    style = HazeStyle(
-                        tint = frostedTint,
-                        blurRadius = blurRadius,
-                        noiseFactor = if (palette.isDark) 0.08f else 0.04f
+            when {
+                useAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    m.liquidGlassAgslBackdrop(
+                        backdropState = liquidBackdrop!!,
+                        blurDp = effectiveBlur,
+                        tintColor = frostedBaseColor,
+                        tintAlpha = effectiveTintAlpha,
+                        noiseFactor = effectiveNoise,
+                        refraction = refStrength,
+                        isDark = palette.isDark,
+                        cornerRadiusCapDp = cornerCapDp
                     )
-                )
-            } else {
-                m.background(fallbackColor ?: frostedTint)
+                }
+                hazeState != null -> {
+                    m.hazeChild(
+                        state = hazeState,
+                        shape = shape,
+                        style = HazeStyle(
+                            tint = frostedTint,
+                            blurRadius = effectiveBlur,
+                            noiseFactor = effectiveNoise
+                        )
+                    )
+                }
+                else -> m.background(fallbackColor ?: frostedTint)
             }
         }
-        .border(width = 0.9.dp, brush = rimBrush, shape = shape)
+        .drawWithCache {
+            val h = size.height.coerceAtLeast(1f)
+            val w = size.width.coerceAtLeast(1f)
+            // Compute the EXACT corner radius from the caller's Shape so rounded squares & circles
+            // NEVER get a mismatched circular border drawn on top of them!
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val maxCr = minOf(w, h) * 0.5f
+            val cr = when (outline) {
+                is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x.coerceIn(0f, maxCr)
+                is Outline.Rectangle -> 0f
+                is Outline.Generic -> maxCr
+            }
+            val inset = 1.2.dp.toPx()
+
+            val n2 = 1.0f + 0.52f * refStrength
+            val fresnelR0 = (((1f - n2) / (1f + n2)) * ((1f - n2) / (1f + n2))).coerceIn(0f, 0.12f)
+            val meniscusBrush = Brush.verticalGradient(
+                0.0f to (if (palette.isDark) Color.White else Color(0xFFBFE0C6))
+                    .copy(alpha = (0.04f + fresnelR0 * 2.0f) * refStrength),
+                0.18f to Color.Transparent,
+                0.82f to Color.Transparent,
+                1.0f to (if (palette.isDark) Color(0xFF9EE6B2) else Color(0xFF285535))
+                    .copy(alpha = (0.03f + fresnelR0 * 1.2f) * refStrength)
+            )
+            val dispersionBrush = Brush.horizontalGradient(
+                0.0f to Color(0xFF7AF0C8).copy(alpha = 0.12f * refStrength),
+                0.12f to Color.Transparent,
+                0.88f to Color.Transparent,
+                1.0f to Color(0xFFF6E2B3).copy(alpha = (if (palette.isDark) 0.10f else 0.07f) * refStrength)
+            )
+            val bevelStroke = Stroke(width = (1.0f + refStrength * 2.0f).dp.toPx())
+            val outerEdgeStroke = Stroke(width = 0.85.dp.toPx())
+
+            onDrawWithContent {
+                drawContent()
+                if (!useAgsl && refStrength > 0.02f && cr > 0.5f) {
+                    drawRoundRect(
+                        brush = meniscusBrush,
+                        topLeft = Offset(0f, 0f),
+                        size = size,
+                        cornerRadius = CornerRadius(cr, cr)
+                    )
+                    drawRoundRect(
+                        brush = dispersionBrush,
+                        topLeft = Offset(inset, inset),
+                        size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
+                        cornerRadius = CornerRadius((cr - inset).coerceAtLeast(0f), (cr - inset).coerceAtLeast(0f)),
+                        style = bevelStroke
+                    )
+                }
+                if (drawBorder) {
+                    val strokeHalf = outerEdgeStroke.width * 0.5f
+                    drawRoundRect(
+                        color = edgeColor,
+                        topLeft = Offset(strokeHalf, strokeHalf),
+                        size = Size(
+                            (w - outerEdgeStroke.width).coerceAtLeast(1f),
+                            (h - outerEdgeStroke.width).coerceAtLeast(1f)
+                        ),
+                        cornerRadius = CornerRadius(
+                            (cr - strokeHalf).coerceAtLeast(0f),
+                            (cr - strokeHalf).coerceAtLeast(0f)
+                        ),
+                        style = outerEdgeStroke
+                    )
+                }
+            }
+        }
 }

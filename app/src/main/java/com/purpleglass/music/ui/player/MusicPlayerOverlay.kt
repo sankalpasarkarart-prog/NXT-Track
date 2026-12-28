@@ -184,7 +184,6 @@ import com.purpleglass.music.ui.theme.frostedGlassSurface
 import com.purpleglass.music.util.Haptics
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -213,7 +212,6 @@ fun MiniPlayerBar(
     onBarBoundsChanged: (Rect) -> Unit = {},
     onArtBoundsChanged: (Rect) -> Unit = {}
 ) {
-    val palette = LocalEvergreenColors.current
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
@@ -255,11 +253,7 @@ fun MiniPlayerBar(
                 }
                 .frostedGlassSurface(
                     shape = shape,
-                    hazeState = hazeState,
-                    blurRadius = 24.dp,
-                    darkAlpha = 0.68f,
-                    lightAlpha = 0.78f,
-                    fallbackColor = if (palette.isDark) palette.surfaceHigh.copy(alpha = 0.92f) else palette.surfaceLowest.copy(alpha = 0.94f)
+                    hazeState = hazeState
                 )
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
@@ -1179,8 +1173,9 @@ fun ExpandedMusicPlayerOverlay(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
+                                    .size(42.dp)
                                     .frostedGlassSurface(
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = CircleShape,
                                         hazeState = null,
                                         darkAlpha = 0.54f,
                                         lightAlpha = 0.68f,
@@ -1188,22 +1183,19 @@ fun ExpandedMusicPlayerOverlay(
                                     )
                                     .expressiveTouchReactive {
                                         if (isLyricsOpen) onToggleLyrics(false) else onCollapse()
-                                    }
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(modifier = Modifier.padding(8.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "Minimize",
-                                        tint = palette.textPrimary,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Minimize",
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
                             }
 
                             Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(top = 6.dp),
+                                modifier = Modifier.align(Alignment.Center),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
@@ -1234,8 +1226,9 @@ fun ExpandedMusicPlayerOverlay(
                             ) {
                                 Box(
                                     modifier = Modifier
+                                        .size(42.dp)
                                         .frostedGlassSurface(
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = CircleShape,
                                             hazeState = null,
                                             darkAlpha = 0.54f,
                                             lightAlpha = 0.68f,
@@ -1244,37 +1237,36 @@ fun ExpandedMusicPlayerOverlay(
                                         .expressiveTouchReactive {
                                             Haptics.tick(context, view, strong = false)
                                             onShareSong(song)
-                                        }
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(modifier = Modifier.padding(8.dp)) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Share,
-                                            contentDescription = "Share track",
-                                            tint = palette.textPrimary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share track",
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
 
                                 Box(
                                     modifier = Modifier
+                                        .size(42.dp)
                                         .frostedGlassSurface(
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = CircleShape,
                                             hazeState = null,
                                             darkAlpha = 0.54f,
                                             lightAlpha = 0.68f,
                                             fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
                                         )
-                                        .expressiveTouchReactive { onAddToPlaylist(song) }
+                                        .expressiveTouchReactive { onAddToPlaylist(song) },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(modifier = Modifier.padding(8.dp)) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                            contentDescription = "Add to playlist",
-                                            tint = palette.primary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = "Add to playlist",
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
                         }

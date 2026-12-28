@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.purpleglass.music.PurpleGlassApp
 import com.purpleglass.music.audio.RingtoneMaker
 import com.purpleglass.music.audio.RingtoneResult
+import com.purpleglass.music.data.remote.ChartCountryOption
 import com.purpleglass.music.data.remote.RecommendationSection
 import com.purpleglass.music.data.remote.SearchSuggestionBundle
 import com.purpleglass.music.model.ArtistProfile
@@ -70,6 +71,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val crossfadeSeconds: StateFlow<Int> = repository.prefs.crossfadeSeconds
     val backgroundPlayEnabled: StateFlow<Boolean> = repository.prefs.backgroundPlayEnabled
     val speakerKillSwitchEnabled: StateFlow<Boolean> = repository.prefs.speakerKillSwitchEnabled
+    val glassBlurDp: StateFlow<Float> = repository.prefs.glassBlurDp
+    val glassTintAlpha: StateFlow<Float> = repository.prefs.glassTintAlpha
+    val glassNoiseFactor: StateFlow<Float> = repository.prefs.glassNoiseFactor
+    val glassRefraction: StateFlow<Float> = repository.prefs.glassRefraction
     val onboardingCompleted: StateFlow<Boolean> = repository.prefs.onboardingCompleted
     val preferredLanguages: StateFlow<List<String>> = repository.prefs.preferredLanguages
     val preferredArtists: StateFlow<List<String>> = repository.prefs.preferredArtists
@@ -210,16 +215,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _chartRegion = MutableStateFlow(ChartRegion.GLOBAL)
     val chartRegion: StateFlow<ChartRegion> = _chartRegion.asStateFlow()
 
+    private val _selectedCountry = MutableStateFlow<ChartCountryOption?>(null)
+    val selectedCountry: StateFlow<ChartCountryOption?> = _selectedCountry.asStateFlow()
+
     private val _rawGlobalChart = MutableStateFlow<List<Song>>(emptyList())
     private val _rawIndiaChart = MutableStateFlow<List<Song>>(emptyList())
+    private val _rawCountryChart = MutableStateFlow<List<Song>>(emptyList())
 
     val activeChartSongs: StateFlow<List<Song>> = combine(
         _chartRegion,
+        _selectedCountry,
         _rawGlobalChart,
         _rawIndiaChart,
+        _rawCountryChart,
         savedSongsMap
-    ) { region, global, india, saved ->
-        val raw = if (region == ChartRegion.GLOBAL) global else india
+    ) { arr ->
+        val region = arr[0] as ChartRegion
+        val country = arr[1] as ChartCountryOption?
+        @Suppress("UNCHECKED_CAST")
+        val global = arr[2] as List<Song>
+        @Suppress("UNCHECKED_CAST")
+        val india = arr[3] as List<Song>
+        @Suppress("UNCHECKED_CAST")
+        val countryList = arr[4] as List<Song>
+        @Suppress("UNCHECKED_CAST")
+        val saved = arr[5] as Map<String, Song>
+        val raw = when {
+            country != null -> countryList
+            region == ChartRegion.GLOBAL -> global
+            else -> india
+        }
         filterAndMerge(raw, saved)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -269,6 +294,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isGeneratingAiPlaylist = MutableStateFlow(false)
     val isGeneratingAiPlaylist: StateFlow<Boolean> = _isGeneratingAiPlaylist.asStateFlow()
+
+    private val _isImportingPlaylist = MutableStateFlow(false)
+    val isImportingPlaylist: StateFlow<Boolean> = _isImportingPlaylist.asStateFlow()
+
+    private val _isDownloadingLink = MutableStateFlow(false)
+    val isDownloadingLink: StateFlow<Boolean> = _isDownloadingLink.asStateFlow()
+
+    private val _linkDownloadStatus = MutableStateFlow("")
+    val linkDownloadStatus: StateFlow<String> = _linkDownloadStatus.asStateFlow()
 
     private val _downloadsSizeBytes = MutableStateFlow(0L)
     val downloadsSizeBytes: StateFlow<Long> = _downloadsSizeBytes.asStateFlow()
@@ -391,12 +425,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setGlassBlurDp(blurDp: Float) {
+        repository.prefs.setGlassBlurDp(blurDp)
+    }
+
+    fun setGlassTintAlpha(alpha: Float) {
+        repository.prefs.setGlassTintAlpha(alpha)
+    }
+
+    fun setGlassNoiseFactor(noise: Float) {
+        repository.prefs.setGlassNoiseFactor(noise)
+    }
+
+    fun setGlassRefraction(refraction: Float) {
+        repository.prefs.setGlassRefraction(refraction)
+    }
+
+    fun downloadAudioFromLink(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (url.isBlank() || _isDownloadingLink.value) return
+        viewModelScope.launch {
+            _isDownloadingLink.value = true
+            _linkDownloadStatus.value = "Starting extraction…"
+            val res = repository.downloadAudioFromLink(url) { status ->
+                _linkDownloadStatus.value = status
+            }
+            _isDownloadingLink.value = false
+            _linkDownloadStatus.value = ""
+            res.onSuccess { extracted ->
+                refreshStorageStats()
+                _toastEvents.tryEmit("Saved \"${extracted.song.title}\" from ${extracted.sourcePlatform}")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Failed to extract audio from link")
+            }
+        }
+    }
+
     fun selectChartRegion(region: ChartRegion) {
+        _selectedCountry.value = null
         _chartRegion.value = region
         if ((region == ChartRegion.GLOBAL && _rawGlobalChart.value.isEmpty()) ||
             (region == ChartRegion.INDIA && _rawIndiaChart.value.isEmpty())
         ) {
             loadChart(region)
+        }
+    }
+
+    fun selectChartCountry(country: ChartCountryOption?) {
+        _selectedCountry.value = country
+        if (country == null) return
+        viewModelScope.launch {
+            _isLoadingCharts.value = true
+            _rawCountryChart.value = emptyList()
+            val list = runCatching {
+                repository.getCountryChart(country.code, country.name)
+            }.getOrDefault(emptyList())
+            if (_selectedCountry.value?.code == country.code) {
+                _rawCountryChart.value = list
+                _isLoadingCharts.value = false
+            }
         }
     }
 
@@ -419,6 +506,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadChart(region: ChartRegion, showSpinner: Boolean = true) {
+        val activeCountry = _selectedCountry.value
+        if (activeCountry != null) {
+            selectChartCountry(activeCountry)
+            return
+        }
         viewModelScope.launch {
             if (showSpinner && _chartRegion.value == region) _isLoadingCharts.value = true
             val chart = runCatching { repository.getSpotifyChart(region) }.getOrDefault(emptyList())
@@ -679,6 +771,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         name: String,
         description: String,
         songCount: Int = 18,
+        selectedMood: String? = null,
+        selectedLanguage: String? = null,
         onCreated: (Long) -> Unit = {}
     ) {
         val cleanName = name.trim()
@@ -694,11 +788,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = runCatching {
                 repository.generateAiPlaylist(
                     name = cleanName,
-                    description = cleanDesc.ifBlank { cleanName },
+                    description = cleanDesc.ifBlank { listOfNotNull(selectedMood, cleanName).joinToString(" ") },
                     targetCount = songCount,
                     localLibraryPool = localPool,
                     blacklistedIds = blacklisted,
-                    hiddenIds = hidden
+                    hiddenIds = hidden,
+                    selectedMood = selectedMood,
+                    selectedLanguage = selectedLanguage
                 )
             }
             _isGeneratingAiPlaylist.value = false
@@ -707,6 +803,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onCreated(playlistId)
             }.onFailure { err ->
                 _toastEvents.tryEmit("Could not generate playlist: ${err.localizedMessage ?: "Try again"}")
+            }
+        }
+    }
+
+    fun importExternalPlaylist(
+        rawInput: String,
+        overrideName: String? = null,
+        onCreated: (Long) -> Unit = {}
+    ) {
+        if (rawInput.isBlank() || _isImportingPlaylist.value) return
+        viewModelScope.launch {
+            _isImportingPlaylist.value = true
+            val result = repository.importExternalPlaylist(rawInput, overrideName)
+            _isImportingPlaylist.value = false
+            result.onSuccess { (playlistId, imported) ->
+                _toastEvents.tryEmit("Imported ${imported.songs.size}/${imported.totalParsed} tracks from ${imported.sourcePlatform}")
+                onCreated(playlistId)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not import playlist")
             }
         }
     }

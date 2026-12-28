@@ -29,6 +29,7 @@ import com.purpleglass.music.model.RepeatMode
 import com.purpleglass.music.model.SleepTimerOption
 import com.purpleglass.music.model.Song
 import com.purpleglass.music.widget.NxtTrackWidgetProvider
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,7 +59,11 @@ class PlayerController(
     private val audioEffectsManager: AudioEffectsManager,
     private val audioOutputManager: AudioOutputManager
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scopeErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        android.util.Log.e("PlayerController", "Unhandled playback coroutine error", throwable)
+        _isBuffering.value = false
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeErrorHandler)
 
     private var activePlayer: ExoPlayer? = null
     private var standbyPlayer: ExoPlayer? = null
@@ -131,10 +136,12 @@ class PlayerController(
     private var recoveryJob: Job? = null
     private var recoverySongId: String? = null
     private var recoveryAttempts = 0
+    private var lastPlaybackFailed = false
     private var lastResolvedExt: String? = null
     private var lastUsedPreferM4a = true
     private var lastValidPositionMs: Long = 0L
     private var lastValidSongId: String? = null
+    private var idleSinceMs: Long = 0L
 
     init {
         val saved = repository.prefs.loadPlaybackSnapshot()
@@ -204,6 +211,7 @@ class PlayerController(
                     bufferingStartedAtMs = 0L
                     lastBufferingPosMs = -1L
                     recoveryAttempts = 0
+                    lastPlaybackFailed = false
                     val dur = activePlayer?.duration ?: 0L
                     if (dur > 0L) _durationMs.value = dur
                 }
@@ -737,16 +745,16 @@ class PlayerController(
             ensureServiceStarted()
             val cur = _currentSong.value
             val resumeAt = computeResumePositionForCurrentSong(player)
-            if (cur != null && (player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0)) {
+            if (cur != null && (lastPlaybackFailed || player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0)) {
                 pendingResumePositionMs = resumeAt
-                playCurrentIndexInternal()
+                playCurrentIndexInternal(forceFresh = lastPlaybackFailed)
             } else if (cur != null && player.playbackState == Player.STATE_ENDED) {
                 if (resumeAt > 0L) {
                     pendingResumePositionMs = resumeAt
-                    playCurrentIndexInternal()
+                    playCurrentIndexInternal(forceFresh = lastPlaybackFailed)
                 } else {
                     resetPositionTracking(cur.id)
-                    playCurrentIndexInternal()
+                    playCurrentIndexInternal(forceFresh = false)
                 }
             } else {
                 player.play()
@@ -1014,13 +1022,14 @@ class PlayerController(
             _isBuffering.value = false
             _isPlaying.value = false
             bufferingStartedAtMs = 0L
+            lastPlaybackFailed = true
             persistPlaybackState()
             val nextIdx = computeNextIndex(forceWrap = false)
             if (resumePos < 5_000L && nextIdx != null && _queue.value.size > 1) {
                 _errorMessages.tryEmit("Skipped \"${failingSong.title}\" (stream unavailable)")
                 playFromQueueIndex(nextIdx)
             } else {
-                _errorMessages.tryEmit("Playback paused — tap Play to resume \"${failingSong.title}\"")
+                _errorMessages.tryEmit("Stream interrupted — tap Play to retry \"${failingSong.title}\"")
             }
             return
         }
@@ -1036,8 +1045,13 @@ class PlayerController(
         recoveryJob = scope.launch {
             if (attempt == 2) delay(450L) else if (attempt >= 3) delay(1_100L)
             val recovered = withContext(Dispatchers.IO) {
-                repository.invalidatePlaybackCache(failingSong)
-                withTimeoutOrNull(14_000L) {
+                val shouldMarkClientFailed = reasonLabel.contains("403") ||
+                    reasonLabel.contains("410") ||
+                    reasonLabel.contains("BAD_HTTP", ignoreCase = true) ||
+                    reasonLabel.contains("INVALID_RESPONSE", ignoreCase = true) ||
+                    attempt >= 1
+                repository.invalidatePlaybackCache(failingSong, markClientFailed = shouldMarkClientFailed)
+                withTimeoutOrNull(16_000L) {
                     repository.resolvePlaybackSource(
                         song = failingSong,
                         forceRefresh = true,
@@ -1047,7 +1061,8 @@ class PlayerController(
                             else -> true
                         },
                         tryAlternateVideo = (attempt >= 3),
-                        avoidExtension = if (attempt == 2) prevExt else null
+                        avoidExtension = if (attempt == 2) prevExt else null,
+                        preferNewPipeFallback = true
                     )
                 }
             }
@@ -1057,6 +1072,7 @@ class PlayerController(
                 _isBuffering.value = false
                 _isPlaying.value = false
                 bufferingStartedAtMs = 0L
+                lastPlaybackFailed = true
                 if (resumePos > 0L) {
                     pendingResumePositionMs = resumePos
                     _positionMs.value = resumePos
@@ -1067,7 +1083,7 @@ class PlayerController(
                     _errorMessages.tryEmit("Skipped \"${failingSong.title}\" (stream unavailable)")
                     playFromQueueIndex(nextIdx)
                 } else {
-                    _errorMessages.tryEmit("Network interrupted — tap Play to continue")
+                    _errorMessages.tryEmit("Stream interrupted — tap Play to retry \"${failingSong.title}\"")
                 }
                 return@launch
             }
@@ -1137,25 +1153,32 @@ class PlayerController(
         return items to 1
     }
 
-    private fun playCurrentIndexInternal() {
+    private fun playCurrentIndexInternal(forceFresh: Boolean = false) {
         if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = true)) return
         val song = _currentSong.value ?: return
         pendingPlayJob?.cancel()
         preloadJob?.cancel()
         recoveryJob?.cancel()
         radioJob?.cancel()
-        if (recoverySongId != song.id) {
-            recoverySongId = song.id
-            recoveryAttempts = 0
-        }
+        // Explicit user-initiated play/resume always resets retry counter so a track is never permanently stuck
+        recoverySongId = song.id
+        recoveryAttempts = 0
+        lastPlaybackFailed = false
         pendingPlayJob = scope.launch {
             _isBuffering.value = true
             bufferingStartedAtMs = System.currentTimeMillis()
             lastBufferingPosMs = 0L
 
             val resolved = withContext(Dispatchers.IO) {
-                withTimeoutOrNull(14_000L) {
-                    repository.resolvePlaybackSource(song)
+                if (forceFresh) {
+                    repository.invalidatePlaybackCache(song, markClientFailed = true)
+                }
+                withTimeoutOrNull(16_000L) {
+                    repository.resolvePlaybackSource(
+                        song = song,
+                        forceRefresh = forceFresh,
+                        preferNewPipeFallback = true
+                    )
                 }
             }
 
@@ -1258,47 +1281,64 @@ class PlayerController(
 
         preloadJob?.cancel()
         preloadJob = scope.launch(Dispatchers.IO) {
-            // Yield so the currently playing track wins first-byte network bandwidth
-            delay(650L)
-            val app = PurpleGlassApp.instance
-            val preloadTargets = targets.take(3)
-            for (targetSong in preloadTargets) {
-                if (!isActive) break
-                val resolved = runCatching {
-                    withTimeoutOrNull(10_000L) {
-                        repository.resolvePlaybackSource(targetSong)
+            runCatching {
+                // Keep active track uninterrupted: yield until active stream is ready and buffered ahead
+                delay(1_200L)
+                var waitCount = 0
+                while (isActive && waitCount < 8) {
+                    // ExoPlayer MUST only be accessed on the main application thread
+                    val readyAndBuffered = withContext(Dispatchers.Main.immediate) {
+                        val active = activePlayer
+                        active == null ||
+                            (active.playbackState == Player.STATE_READY && active.totalBufferedDuration >= 12_000L) ||
+                            !active.isPlaying
                     }
-                }.getOrNull() ?: continue
-                val sourceUrlOrPath = resolved.sourceUrlOrPath
-                if (!isActive || !sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
-                    continue
+                    if (readyAndBuffered) break
+                    waitCount++
+                    delay(1_500L)
                 }
-                val alreadyCached = runCatching {
-                    app.mediaCache.getCachedBytes(resolved.cacheKey, 0L, 256_000L) >= 256_000L
-                }.getOrDefault(false)
-                if (alreadyCached) continue
+                val app = PurpleGlassApp.instance
+                val preloadTargets = targets.take(3)
+                for (targetSong in preloadTargets) {
+                    if (!isActive) break
+                    val resolved = runCatching {
+                        withTimeoutOrNull(10_000L) {
+                            repository.resolvePlaybackSource(targetSong)
+                        }
+                    }.getOrNull() ?: continue
+                    val sourceUrlOrPath = resolved.sourceUrlOrPath
+                    if (!isActive || !sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
+                        continue
+                    }
+                    val alreadyCached = runCatching {
+                        app.mediaCache.getCachedBytes(resolved.cacheKey, 0L, 256_000L) >= 256_000L
+                    }.getOrDefault(false)
+                    if (alreadyCached) continue
 
-                val specBuilder = DataSpec.Builder()
-                    .setUri(Uri.parse(sourceUrlOrPath))
-                    .setKey(resolved.cacheKey)
-                    .setPosition(0L)
-                    .setLength(768_000L)
-                if (resolved.headers.isNotEmpty()) {
-                    specBuilder.setHttpRequestHeaders(resolved.headers)
+                    val specBuilder = DataSpec.Builder()
+                        .setUri(Uri.parse(sourceUrlOrPath))
+                        .setKey(resolved.cacheKey)
+                        .setPosition(0L)
+                        .setLength(768_000L)
+                    if (resolved.headers.isNotEmpty()) {
+                        specBuilder.setHttpRequestHeaders(resolved.headers)
+                    }
+                    val writer = CacheWriter(
+                        app.cacheDataSourceFactory.createDataSourceForDownloading(),
+                        specBuilder.build(),
+                        ByteArray(32 * 1024),
+                        null
+                    )
+                    val job = coroutineContext[Job]
+                    val handle = job?.invokeOnCompletion { writer.cancel() }
+                    try {
+                        runCatching { writer.cache() }
+                    } finally {
+                        handle?.dispose()
+                    }
                 }
-                val writer = CacheWriter(
-                    app.cacheDataSourceFactory.createDataSourceForDownloading(),
-                    specBuilder.build(),
-                    ByteArray(32 * 1024),
-                    null
-                )
-                val job = coroutineContext[Job]
-                val handle = job?.invokeOnCompletion { writer.cancel() }
-                try {
-                    runCatching { writer.cache() }
-                } finally {
-                    handle?.dispose()
-                }
+            }.onFailure { err ->
+                android.util.Log.w("PlayerController", "Preload skipped: ${err.message}")
             }
         }
     }
@@ -1479,7 +1519,7 @@ class PlayerController(
                             if (bufferingStartedAtMs == 0L || pos != lastBufferingPosMs) {
                                 bufferingStartedAtMs = now
                                 lastBufferingPosMs = pos
-                            } else if (now - bufferingStartedAtMs >= 11_000L) {
+                            } else if (now - bufferingStartedAtMs >= 16_000L) {
                                 bufferingStartedAtMs = now
                                 recoverStalledOrFailedTrack(
                                     player = p,
@@ -1529,8 +1569,24 @@ class PlayerController(
                             startCrossfadeIfReady(nextIdx)
                         }
                     }
+                    // Battery saver: stop background service cleanly if paused/idle for 5 minutes
+                    if (!p.isPlaying && !p.playWhenReady && p.playbackState != Player.STATE_BUFFERING && !isCrossfading) {
+                        if (idleSinceMs == 0L) {
+                            idleSinceMs = now
+                        } else if (now - idleSinceMs >= 5L * 60_000L) {
+                            idleSinceMs = 0L
+                            persistPlaybackState()
+                            serviceRef?.stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE)
+                            serviceRef?.stopSelf()
+                        }
+                    } else {
+                        idleSinceMs = 0L
+                    }
                 }
-                delay(300L)
+                val isActiveNow = activePlayer?.let {
+                    it.isPlaying || it.playWhenReady || it.playbackState == Player.STATE_BUFFERING || isCrossfading
+                } == true
+                delay(if (isActiveNow) 300L else 1_200L)
             }
         }
     }

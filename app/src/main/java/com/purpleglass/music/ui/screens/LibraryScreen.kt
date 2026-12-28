@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,13 +38,17 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +56,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -65,8 +71,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -89,6 +97,7 @@ private sealed interface LibraryView {
     data object Root : LibraryView
     data object Liked : LibraryView
     data object Offline : LibraryView
+    data object DownloadedByLink : LibraryView
     data object History : LibraryView
     data class CustomPlaylist(val playlistId: Long) : LibraryView
 }
@@ -97,7 +106,8 @@ private enum class PlaylistDialogMode {
     NONE,
     CHOOSE,
     MANUAL,
-    AI_GENERATE
+    AI_GENERATE,
+    IMPORT
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -107,6 +117,7 @@ fun LibraryScreen(
     downloadedSongs: List<Song>,
     historySongs: List<Song>,
     playlists: List<Playlist>,
+    preferredLanguages: List<String> = emptyList(),
     currentPlayingId: String?,
     downloadsInProgress: Map<String, DownloadProgress>,
     onPlayQueue: (List<Song>, Int) -> Unit,
@@ -114,7 +125,19 @@ fun LibraryScreen(
     onMoreSongOptions: (Song, Long?) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     isGeneratingAiPlaylist: Boolean = false,
-    onGenerateAiPlaylist: (name: String, description: String, songCount: Int, onCreated: (Long) -> Unit) -> Unit = { _, _, _, _ -> },
+    onGenerateAiPlaylist: (
+        name: String,
+        description: String,
+        songCount: Int,
+        mood: String?,
+        language: String?,
+        onCreated: (Long) -> Unit
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    isImportingPlaylist: Boolean = false,
+    onImportPlaylist: (input: String, nameOverride: String?, onCreated: (Long) -> Unit) -> Unit = { _, _, _ -> },
+    isDownloadingLink: Boolean = false,
+    linkDownloadStatus: String = "",
+    onDownloadFromLink: (String) -> Unit = {},
     onDeletePlaylist: (Long) -> Unit,
     onDownloadPlaylistOffline: (Playlist) -> Unit = {},
     onOffloadPlaylistOffline: (Playlist) -> Unit = {},
@@ -174,8 +197,9 @@ fun LibraryScreen(
                                                 text = "Library",
                                                 color = palette.textPrimary,
                                                 fontFamily = SatoshiFontFamily,
-                                                fontSize = 29.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontSize = 30.sp,
+                                                fontWeight = FontWeight.Black,
+                                                letterSpacing = (-0.6).sp
                                             )
                                             Text(
                                                 text = "Liked songs, history, offline downloads & playlists",
@@ -212,6 +236,8 @@ fun LibraryScreen(
 
                             item {
                                 ScrollRevealItem(itemKey = "lib_cards", staggerIndex = 1) {
+                                    val regularDownloads = downloadedSongs.filterNot { it.id.startsWith("link:") }
+                                    val linkDownloads = downloadedSongs.filter { it.id.startsWith("link:") }
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         CollectionCard(
                                             title = "Liked Songs",
@@ -229,10 +255,17 @@ fun LibraryScreen(
                                         )
                                         CollectionCard(
                                             title = "Downloaded Songs",
-                                            subtitle = "${downloadedSongs.size} offline tracks",
+                                            subtitle = "${regularDownloads.size} offline tracks",
                                             icon = Icons.Rounded.DownloadDone,
                                             onOpen = { currentView = LibraryView.Offline },
-                                            onPlayAll = { if (downloadedSongs.isNotEmpty()) onPlayQueue(downloadedSongs, 0) }
+                                            onPlayAll = { if (regularDownloads.isNotEmpty()) onPlayQueue(regularDownloads, 0) }
+                                        )
+                                        CollectionCard(
+                                            title = "Downloaded by Link",
+                                            subtitle = "${linkDownloads.size} saved from video links",
+                                            icon = Icons.Rounded.Link,
+                                            onOpen = { currentView = LibraryView.DownloadedByLink },
+                                            onPlayAll = { if (linkDownloads.isNotEmpty()) onPlayQueue(linkDownloads, 0) }
                                         )
                                     }
                                 }
@@ -425,19 +458,45 @@ fun LibraryScreen(
                 }
 
                 LibraryView.Offline -> {
+                    val regularDownloads = downloadedSongs.filterNot { it.id.startsWith("link:") }
                     CollectionDetailView(
                         title = "Downloaded Songs",
-                        subtitle = "${downloadedSongs.size} offline tracks",
-                        songs = downloadedSongs,
+                        subtitle = "${regularDownloads.size} offline tracks",
+                        songs = regularDownloads,
                         playlistId = null,
                         currentPlayingId = currentPlayingId,
                         downloadsInProgress = downloadsInProgress,
                         sidePad = sidePad,
                         onBack = { currentView = LibraryView.Root },
-                        onPlayAll = { if (downloadedSongs.isNotEmpty()) onPlayQueue(downloadedSongs, 0) },
-                        onPlayIndex = { idx -> onPlayQueue(downloadedSongs, idx) },
+                        onPlayAll = { if (regularDownloads.isNotEmpty()) onPlayQueue(regularDownloads, 0) },
+                        onPlayIndex = { idx -> onPlayQueue(regularDownloads, idx) },
                         onToggleLike = onToggleLike,
                         onMoreSongOptions = { song -> onMoreSongOptions(song, null) },
+                        isDownloadingLink = isDownloadingLink,
+                        linkDownloadStatus = linkDownloadStatus,
+                        onDownloadFromLink = onDownloadFromLink,
+                        bottomPadding = bottomPadding
+                    )
+                }
+
+                LibraryView.DownloadedByLink -> {
+                    val linkDownloads = downloadedSongs.filter { it.id.startsWith("link:") }
+                    CollectionDetailView(
+                        title = "Downloaded by Link",
+                        subtitle = "${linkDownloads.size} extracted audio tracks",
+                        songs = linkDownloads,
+                        playlistId = null,
+                        currentPlayingId = currentPlayingId,
+                        downloadsInProgress = downloadsInProgress,
+                        sidePad = sidePad,
+                        onBack = { currentView = LibraryView.Root },
+                        onPlayAll = { if (linkDownloads.isNotEmpty()) onPlayQueue(linkDownloads, 0) },
+                        onPlayIndex = { idx -> onPlayQueue(linkDownloads, idx) },
+                        onToggleLike = onToggleLike,
+                        onMoreSongOptions = { song -> onMoreSongOptions(song, null) },
+                        isDownloadingLink = isDownloadingLink,
+                        linkDownloadStatus = linkDownloadStatus,
+                        onDownloadFromLink = onDownloadFromLink,
                         bottomPadding = bottomPadding
                     )
                 }
@@ -480,6 +539,7 @@ fun LibraryScreen(
             AlertDialog(
                 onDismissRequest = { dialogMode = PlaylistDialogMode.NONE },
                 containerColor = palette.surfaceLow,
+                shape = RoundedCornerShape(28.dp),
                 titleContentColor = palette.textPrimary,
                 title = {
                     Text(
@@ -566,14 +626,60 @@ fun LibraryScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        "Generate Playlist (Local AI)",
+                                        "Generate Playlist",
                                         color = palette.textPrimary,
                                         fontFamily = SatoshiFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.5.sp
                                     )
                                     Text(
-                                        "Describe the mood, artists & style — 100% free on-device",
+                                        "Pick a mood, language & vibe for a custom mix",
+                                        color = palette.textSecondary,
+                                        fontFamily = SfProFontFamily,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        ExpressiveSurface(
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = palette.surfaceHigh,
+                            onClick = {
+                                Haptics.tick(context, hostView)
+                                dialogMode = PlaylistDialogMode.IMPORT
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(palette.secondaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FileDownload,
+                                        contentDescription = null,
+                                        tint = palette.onSecondaryContainer
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Import Playlist",
+                                        color = palette.textPrimary,
+                                        fontFamily = SatoshiFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.5.sp
+                                    )
+                                    Text(
+                                        "Spotify, YouTube Music, JioSaavn, Apple Music or text",
                                         color = palette.textSecondary,
                                         fontFamily = SfProFontFamily,
                                         fontSize = 12.sp
@@ -638,32 +744,47 @@ fun LibraryScreen(
         PlaylistDialogMode.AI_GENERATE -> {
             var name by remember { mutableStateOf("") }
             var description by remember { mutableStateOf("") }
+            var selectedMood by remember { mutableStateOf<String?>(null) }
+            val availableLanguages = remember(preferredLanguages) {
+                preferredLanguages.ifEmpty { listOf("English", "Hindi") }
+            }
+            var selectedLanguage by remember(availableLanguages) {
+                mutableStateOf<String?>(availableLanguages.firstOrNull())
+            }
             var selectedCount by remember { mutableStateOf(18) }
-            val promptChips = listOf(
-                "Midnight rainy acoustic drive",
-                "High energy gym workout beats",
-                "90s romantic Hindi & Sufi",
-                "Calm lo-fi focus chill",
-                "Indie roadtrip good vibes"
+            val moodOptions = listOf(
+                "Happy", "Sad", "Gym", "Energy", "Spark",
+                "Motivation", "Peace", "Acceptance", "Romantic", "Focus",
+                "Late Night", "Party"
             )
 
             AlertDialog(
                 onDismissRequest = { if (!isGeneratingAiPlaylist) dialogMode = PlaylistDialogMode.NONE },
                 containerColor = palette.surfaceLow,
+                shape = RoundedCornerShape(28.dp),
                 titleContentColor = palette.textPrimary,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = palette.primary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.evergreenBrand),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color(0xFFD6F5D7),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            "Generate Playlist (AI)",
+                            "Generate Playlist",
                             fontFamily = SatoshiFontFamily,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
                         )
                     }
                 },
@@ -672,24 +793,30 @@ fun LibraryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "100% free on-device NLP & TF-IDF ranking • Zero cloud APIs",
-                            color = palette.textMuted,
-                            fontFamily = SfProFontFamily,
-                            fontSize = 11.5.sp
-                        )
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
                             enabled = !isGeneratingAiPlaylist,
-                            label = { Text("Playlist Name", fontFamily = SfProFontFamily) },
-                            placeholder = { Text("e.g. Monsoon Night Drive", fontFamily = SfProFontFamily) },
+                            shape = RoundedCornerShape(18.dp),
+                            label = {
+                                Text("Playlist Name", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Medium)
+                            },
+                            placeholder = {
+                                Text("e.g. Evening Calm", fontFamily = SfProFontFamily, color = palette.textMuted)
+                            },
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontFamily = SatoshiFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary
+                            ),
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = palette.primary,
                                 unfocusedBorderColor = palette.outline,
+                                focusedContainerColor = palette.surface,
+                                unfocusedContainerColor = palette.surface,
                                 focusedTextColor = palette.textPrimary,
                                 unfocusedTextColor = palette.textPrimary,
                                 focusedLabelColor = palette.primary,
@@ -701,19 +828,29 @@ fun LibraryScreen(
                             value = description,
                             onValueChange = { description = it },
                             enabled = !isGeneratingAiPlaylist,
-                            label = { Text("Playlist Description", fontFamily = SfProFontFamily) },
+                            shape = RoundedCornerShape(18.dp),
+                            label = {
+                                Text("Description", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Medium)
+                            },
                             placeholder = {
                                 Text(
-                                    "Describe mood, languages, artists, tempo or vibe (e.g. Soft romantic Hindi & indie songs by Arijit Singh for calm night driving)",
+                                    "Describe the style, artists, or vibe…",
                                     fontFamily = SfProFontFamily,
-                                    fontSize = 12.5.sp
+                                    fontSize = 13.sp,
+                                    color = palette.textMuted
                                 )
                             },
-                            minLines = 3,
-                            maxLines = 5,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontFamily = SfProFontFamily,
+                                color = palette.textPrimary
+                            ),
+                            minLines = 2,
+                            maxLines = 4,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = palette.primary,
                                 unfocusedBorderColor = palette.outline,
+                                focusedContainerColor = palette.surface,
+                                unfocusedContainerColor = palette.surface,
                                 focusedTextColor = palette.textPrimary,
                                 unfocusedTextColor = palette.textPrimary,
                                 focusedLabelColor = palette.primary,
@@ -722,41 +859,73 @@ fun LibraryScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        // Single-select Mood section
                         Text(
-                            text = "Quick mood ideas",
+                            text = "Mood (select one)",
                             color = palette.textSecondary,
-                            fontFamily = SfProFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontFamily = SatoshiFontFamily,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            promptChips.forEach { idea ->
+                            moodOptions.forEach { mood ->
+                                val isSelected = selectedMood == mood
                                 ExpressiveSurface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    containerColor = palette.surfaceHigh,
+                                    shape = RoundedCornerShape(18.dp),
+                                    containerColor = if (isSelected) palette.primaryContainer else palette.surfaceHigh,
                                     onClick = if (!isGeneratingAiPlaylist) {
                                         {
                                             Haptics.tick(context, hostView)
-                                            if (description.isBlank()) {
-                                                description = idea
-                                            } else if (!description.contains(idea, ignoreCase = true)) {
-                                                description = "${description.trim()}, $idea"
-                                            }
-                                            if (name.isBlank()) {
-                                                name = idea.split(" ").take(3).joinToString(" ")
-                                            }
+                                            selectedMood = if (isSelected) null else mood
                                         }
                                     } else null
                                 ) {
                                     Text(
-                                        text = idea,
-                                        color = palette.textPrimary,
-                                        fontFamily = SfProFontFamily,
-                                        fontSize = 11.5.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        text = mood,
+                                        color = if (isSelected) palette.onPrimaryContainer else palette.textPrimary,
+                                        fontFamily = if (isSelected) SatoshiFontFamily else SfProFontFamily,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Language section from initial setup / settings
+                        Text(
+                            text = "Language",
+                            color = palette.textSecondary,
+                            fontFamily = SatoshiFontFamily,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            availableLanguages.forEach { lang ->
+                                val isSelected = selectedLanguage == lang
+                                ExpressiveSurface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    containerColor = if (isSelected) palette.primaryContainer else palette.surfaceHigh,
+                                    onClick = if (!isGeneratingAiPlaylist) {
+                                        {
+                                            Haptics.tick(context, hostView)
+                                            selectedLanguage = if (isSelected) null else lang
+                                        }
+                                    } else null
+                                ) {
+                                    Text(
+                                        text = lang,
+                                        color = if (isSelected) palette.onPrimaryContainer else palette.textPrimary,
+                                        fontFamily = if (isSelected) SatoshiFontFamily else SfProFontFamily,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                     )
                                 }
                             }
@@ -767,15 +936,16 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Tracks:",
+                                text = "Tracks",
                                 color = palette.textSecondary,
-                                fontFamily = SfProFontFamily,
-                                fontSize = 12.5.sp
+                                fontFamily = SatoshiFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
                             )
-                            listOf(12, 18, 25).forEach { cnt ->
+                            listOf(12, 18, 25, 30).forEach { cnt ->
                                 val active = selectedCount == cnt
                                 ExpressiveSurface(
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     containerColor = if (active) palette.primaryContainer else palette.surfaceHigh,
                                     onClick = if (!isGeneratingAiPlaylist) {
                                         {
@@ -787,10 +957,10 @@ fun LibraryScreen(
                                     Text(
                                         text = "$cnt",
                                         color = if (active) palette.onPrimaryContainer else palette.textPrimary,
-                                        fontFamily = SfProFontFamily,
+                                        fontFamily = if (active) SatoshiFontFamily else SfProFontFamily,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                         fontSize = 12.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                                     )
                                 }
                             }
@@ -800,7 +970,7 @@ fun LibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp),
+                                    .padding(top = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 CircularProgressIndicator(
@@ -810,10 +980,10 @@ fun LibraryScreen(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Analyzing prompt & ranking tracks locally...",
+                                    text = "Curating your playlist…",
                                     color = palette.primary,
-                                    fontFamily = SfProFontFamily,
-                                    fontSize = 12.5.sp,
+                                    fontFamily = SatoshiFontFamily,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -822,33 +992,152 @@ fun LibraryScreen(
                 },
                 confirmButton = {
                     Button(
-                        enabled = !isGeneratingAiPlaylist && name.isNotBlank() && description.isNotBlank(),
+                        enabled = !isGeneratingAiPlaylist && name.isNotBlank() && (description.isNotBlank() || selectedMood != null),
                         onClick = {
                             Haptics.tick(context, hostView, strong = true)
                             onGenerateAiPlaylist(
                                 name.trim(),
                                 description.trim(),
-                                selectedCount
+                                selectedCount,
+                                selectedMood,
+                                selectedLanguage
                             ) { createdId ->
                                 dialogMode = PlaylistDialogMode.NONE
                                 currentView = LibraryView.CustomPlaylist(createdId)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primary,
-                            contentColor = palette.onPrimary
+                            containerColor = palette.evergreenBrand,
+                            contentColor = Color(0xFFF0FDF4)
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(18.dp)
                     ) {
                         Text(
-                            text = if (isGeneratingAiPlaylist) "Generating..." else "Generate",
-                            fontFamily = SfProFontFamily,
+                            text = if (isGeneratingAiPlaylist) "Generating…" else "Generate",
+                            fontFamily = SatoshiFontFamily,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 },
                 dismissButton = {
                     if (!isGeneratingAiPlaylist) {
+                        TextButton(onClick = { dialogMode = PlaylistDialogMode.NONE }) {
+                            Text("Cancel", color = palette.textSecondary, fontFamily = SfProFontFamily)
+                        }
+                    }
+                }
+            )
+        }
+
+        PlaylistDialogMode.IMPORT -> {
+            var importInput by remember { mutableStateOf("") }
+            var nameOverride by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { if (!isImportingPlaylist) dialogMode = PlaylistDialogMode.NONE },
+                containerColor = palette.surfaceLow,
+                shape = RoundedCornerShape(28.dp),
+                titleContentColor = palette.textPrimary,
+                title = {
+                    Text(
+                        "Import Playlist",
+                        fontFamily = SatoshiFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            "Paste a public playlist link from Spotify, YouTube Music, JioSaavn, Apple Music, or Amazon Music — or paste song lines (Song - Artist).",
+                            color = palette.textSecondary,
+                            fontFamily = SfProFontFamily,
+                            fontSize = 12.5.sp
+                        )
+                        OutlinedTextField(
+                            value = importInput,
+                            onValueChange = { importInput = it },
+                            enabled = !isImportingPlaylist,
+                            shape = RoundedCornerShape(18.dp),
+                            label = { Text("Link or Track List", fontFamily = SatoshiFontFamily) },
+                            placeholder = { Text("https://open.spotify.com/playlist/…", fontFamily = SfProFontFamily, fontSize = 12.sp) },
+                            minLines = 3,
+                            maxLines = 5,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.primary,
+                                unfocusedBorderColor = palette.outline,
+                                focusedContainerColor = palette.surface,
+                                unfocusedContainerColor = palette.surface,
+                                focusedTextColor = palette.textPrimary,
+                                unfocusedTextColor = palette.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = nameOverride,
+                            onValueChange = { nameOverride = it },
+                            enabled = !isImportingPlaylist,
+                            shape = RoundedCornerShape(18.dp),
+                            label = { Text("Custom Name (optional)", fontFamily = SatoshiFontFamily) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.primary,
+                                unfocusedBorderColor = palette.outline,
+                                focusedContainerColor = palette.surface,
+                                unfocusedContainerColor = palette.surface,
+                                focusedTextColor = palette.textPrimary,
+                                unfocusedTextColor = palette.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (isImportingPlaylist) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    "Matching tracks to playable audio…",
+                                    color = palette.primary,
+                                    fontFamily = SatoshiFontFamily,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !isImportingPlaylist && importInput.isNotBlank(),
+                        onClick = {
+                            Haptics.tick(context, hostView, strong = true)
+                            onImportPlaylist(
+                                importInput.trim(),
+                                nameOverride.trim().takeIf { it.isNotBlank() }
+                            ) { createdId ->
+                                dialogMode = PlaylistDialogMode.NONE
+                                currentView = LibraryView.CustomPlaylist(createdId)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.evergreenBrand,
+                            contentColor = Color(0xFFF0FDF4)
+                        ),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text(
+                            if (isImportingPlaylist) "Importing…" else "Import",
+                            fontFamily = SatoshiFontFamily,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    if (!isImportingPlaylist) {
                         TextButton(onClick = { dialogMode = PlaylistDialogMode.NONE }) {
                             Text("Cancel", color = palette.textSecondary, fontFamily = SfProFontFamily)
                         }
@@ -927,6 +1216,9 @@ private fun CollectionDetailView(
     onClearAction: (() -> Unit)? = null,
     onDownloadPlaylistOffline: (() -> Unit)? = null,
     onOffloadPlaylistOffline: (() -> Unit)? = null,
+    isDownloadingLink: Boolean = false,
+    linkDownloadStatus: String = "",
+    onDownloadFromLink: ((String) -> Unit)? = null,
     bottomPadding: Dp
 ) {
     val palette = LocalEvergreenColors.current
@@ -992,6 +1284,147 @@ private fun CollectionDetailView(
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            if (onDownloadFromLink != null) {
+                item(key = "link_dl_box") {
+                    var pastedUrl by remember { mutableStateOf("") }
+                    val clipboard = LocalClipboardManager.current
+                    ExpressiveSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        containerColor = palette.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Extract Audio from Video Link",
+                                color = palette.textPrimary,
+                                fontFamily = SatoshiFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pastedUrl,
+                                    onValueChange = { pastedUrl = it },
+                                    enabled = !isDownloadingLink,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    textStyle = TextStyle(
+                                        color = palette.textPrimary,
+                                        fontFamily = SfProFontFamily,
+                                        fontSize = 13.5.sp
+                                    ),
+                                    placeholder = {
+                                        Text(
+                                            "Paste YouTube, Instagram or video link…",
+                                            color = palette.textMuted,
+                                            fontFamily = SfProFontFamily,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (pastedUrl.isNotEmpty() && !isDownloadingLink) {
+                                            IconButton(onClick = { pastedUrl = "" }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Clear link",
+                                                    tint = palette.textMuted,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else if (!isDownloadingLink) {
+                                            IconButton(onClick = {
+                                                val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                                if (clip.isNotBlank()) pastedUrl = clip
+                                            }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ContentPaste,
+                                                    contentDescription = "Paste link",
+                                                    tint = palette.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = palette.primary,
+                                        unfocusedBorderColor = palette.outline,
+                                        disabledBorderColor = palette.outline.copy(alpha = 0.6f),
+                                        focusedContainerColor = palette.surfaceLow,
+                                        unfocusedContainerColor = palette.surfaceLow,
+                                        disabledContainerColor = palette.surfaceLow,
+                                        focusedTextColor = palette.textPrimary,
+                                        unfocusedTextColor = palette.textPrimary,
+                                        disabledTextColor = palette.textPrimary.copy(alpha = 0.78f),
+                                        cursorColor = palette.primary,
+                                        focusedPlaceholderColor = palette.textMuted,
+                                        unfocusedPlaceholderColor = palette.textMuted
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp)
+                                )
+                                Button(
+                                    enabled = !isDownloadingLink && pastedUrl.isNotBlank(),
+                                    onClick = {
+                                        Haptics.tick(context, view, strong = true)
+                                        onDownloadFromLink(pastedUrl.trim())
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.evergreenBrand,
+                                        contentColor = Color(0xFFF0FDF4)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                                    modifier = Modifier.heightIn(min = 52.dp)
+                                ) {
+                                    if (isDownloadingLink) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color(0xFFF0FDF4)
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.Download, contentDescription = "Download", modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            }
+                            if (isDownloadingLink) {
+                                LinearProgressIndicator(
+                                    color = palette.primary,
+                                    trackColor = palette.surfaceHighest,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .clip(CircleShape)
+                                )
+                                if (linkDownloadStatus.isNotBlank()) {
+                                    Text(
+                                        text = linkDownloadStatus,
+                                        color = palette.primary,
+                                        fontFamily = SatoshiFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (playlistId != null && songs.isNotEmpty()) {

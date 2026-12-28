@@ -75,8 +75,12 @@ class MusicPlaybackService : MediaLibraryService() {
                 val app = PurpleGlassApp.instance
                 val song = app.playerController.findSongById(songId)
                     ?: throw IOException("Track not in active queue: $songId")
-                val resolved = runBlocking(Dispatchers.IO) {
-                    app.repository.resolvePlaybackSource(song)
+                val resolved = runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        app.repository.resolvePlaybackSource(song)
+                    }
+                }.getOrElse { err ->
+                    throw IOException("Failed to resolve stream for ${song.title}: ${err.message}", err)
                 } ?: throw IOException("Unable to resolve stream for ${song.title}")
                 val targetUri = if (resolved.sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
                     Uri.parse(resolved.sourceUrlOrPath)
@@ -95,7 +99,23 @@ class MusicPlaybackService : MediaLibraryService() {
             }
         }
 
+        val smartRetryPolicy = object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(3) {
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+            ): Long {
+                val err = loadErrorInfo.exception
+                if (err is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                    val code = err.responseCode
+                    if (code == 403 || code == 404 || code == 410 || code == 416) {
+                        // Fail fast so PlayerController swaps to a healthy stream client in <500ms!
+                        return C.TIME_UNSET
+                    }
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
         val cacheMediaSourceFactory = DefaultMediaSourceFactory(resolvingFactory)
+            .setLoadErrorHandlingPolicy(smartRetryPolicy)
 
         val fastLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(

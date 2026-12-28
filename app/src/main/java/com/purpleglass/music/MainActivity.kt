@@ -105,10 +105,17 @@ import com.purpleglass.music.ui.screens.LibraryScreen
 import com.purpleglass.music.ui.screens.OnboardingScreen
 import com.purpleglass.music.ui.screens.ProfileScreen
 import com.purpleglass.music.ui.screens.SettingsScreen
+import androidx.compose.runtime.CompositionLocalProvider
+import com.purpleglass.music.ui.theme.GlassStyleSettings
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
+import com.purpleglass.music.ui.theme.LocalGlassSettings
+import com.purpleglass.music.ui.theme.LocalLiquidBackdrop
 import com.purpleglass.music.ui.theme.NextTrackTheme
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
+import com.purpleglass.music.ui.theme.frostedGlassSurface
+import com.purpleglass.music.ui.theme.liquidGlassBackdropSource
 import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -374,6 +381,7 @@ private fun NxtTrackMainApp(
     val recommendationSections by viewModel.recommendationSections.collectAsState()
     val isLoadingRecs by viewModel.isLoadingRecommendations.collectAsState()
     val chartRegion by viewModel.chartRegion.collectAsState()
+    val selectedCountry by viewModel.selectedCountry.collectAsState()
     val chartSongs by viewModel.activeChartSongs.collectAsState()
     val isLoadingCharts by viewModel.isLoadingCharts.collectAsState()
 
@@ -383,6 +391,15 @@ private fun NxtTrackMainApp(
     val playlists by viewModel.playlists.collectAsState()
     val downloadsInProgress by viewModel.downloadsInProgress.collectAsState()
     val isGeneratingAiPlaylist by viewModel.isGeneratingAiPlaylist.collectAsState()
+    val isImportingPlaylist by viewModel.isImportingPlaylist.collectAsState()
+    val preferredLanguages by viewModel.preferredLanguages.collectAsState()
+    val preferredArtists by viewModel.preferredArtists.collectAsState()
+    val glassBlurDp by viewModel.glassBlurDp.collectAsState()
+    val glassTintAlpha by viewModel.glassTintAlpha.collectAsState()
+    val glassNoiseFactor by viewModel.glassNoiseFactor.collectAsState()
+    val glassRefraction by viewModel.glassRefraction.collectAsState()
+    val isDownloadingLink by viewModel.isDownloadingLink.collectAsState()
+    val linkDownloadStatus by viewModel.linkDownloadStatus.collectAsState()
 
     val lyricsResult by viewModel.lyricsResult.collectAsState()
     val isLoadingLyrics by viewModel.isLoadingLyrics.collectAsState()
@@ -475,14 +492,25 @@ private fun NxtTrackMainApp(
         }
     }
 
-    val bottomContentPadding = if (currentSong != null) 174.dp else 104.dp
+    val showMiniPlayer = currentSong != null && selectedTab != NavTab.SETTINGS && !isProfileOpen
+    val bottomContentPadding = if (showMiniPlayer) 174.dp else 104.dp
 
     var rootBounds by remember { mutableStateOf(Rect.Zero) }
     var miniBarBounds by remember { mutableStateOf(Rect.Zero) }
     var miniArtBounds by remember { mutableStateOf(Rect.Zero) }
     val playerMorphProgress = remember { Animatable(0f) }
     val navHazeState = remember { HazeState() }
+    val liquidBackdropState = remember { LiquidGlassBackdropState() }
 
+    CompositionLocalProvider(
+        LocalGlassSettings provides GlassStyleSettings(
+            blurDp = glassBlurDp,
+            tintAlpha = glassTintAlpha,
+            noiseFactor = glassNoiseFactor,
+            refraction = glassRefraction
+        ),
+        LocalLiquidBackdrop provides liquidBackdropState
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -492,10 +520,16 @@ private fun NxtTrackMainApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .haze(
-                    state = navHazeState,
-                    style = HazeDefaults.style(backgroundColor = palette.background)
-                )
+                .let { m ->
+                    if (liquidBackdropState.isSupported) {
+                        m.liquidGlassBackdropSource(liquidBackdropState, palette.background)
+                    } else {
+                        m.haze(
+                            state = navHazeState,
+                            style = HazeDefaults.style(backgroundColor = palette.background)
+                        )
+                    }
+                }
                 .background(palette.background)
                 .statusBarsPadding()
         ) {
@@ -550,11 +584,13 @@ private fun NxtTrackMainApp(
 
                     NavTab.CHARTS -> ChartsScreen(
                         chartRegion = chartRegion,
+                        selectedCountry = selectedCountry,
                         chartSongs = chartSongs,
                         isLoading = isLoadingCharts,
                         currentPlayingId = currentSong?.id,
                         downloadsInProgress = downloadsInProgress,
                         onSelectRegion = viewModel::selectChartRegion,
+                        onSelectCountry = viewModel::selectChartCountry,
                         onRefresh = { viewModel.loadChart(it, showSpinner = true) },
                         onPlaySong = { song, list -> viewModel.playSong(song, list) },
                         onToggleLike = viewModel::toggleLike,
@@ -570,6 +606,7 @@ private fun NxtTrackMainApp(
                         downloadedSongs = downloadedSongs,
                         historySongs = historySongs,
                         playlists = playlists,
+                        preferredLanguages = preferredLanguages,
                         currentPlayingId = currentSong?.id,
                         downloadsInProgress = downloadsInProgress,
                         onPlayQueue = { list, idx -> player.playQueue(list, idx) },
@@ -580,9 +617,16 @@ private fun NxtTrackMainApp(
                         },
                         onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
                         isGeneratingAiPlaylist = isGeneratingAiPlaylist,
-                        onGenerateAiPlaylist = { name, desc, count, onCreated ->
-                            viewModel.generateAiPlaylist(name, desc, count, onCreated)
+                        onGenerateAiPlaylist = { name, desc, count, mood, lang, onCreated ->
+                            viewModel.generateAiPlaylist(name, desc, count, mood, lang, onCreated)
                         },
+                        isImportingPlaylist = isImportingPlaylist,
+                        onImportPlaylist = { raw, nameOverride, onCreated ->
+                            viewModel.importExternalPlaylist(raw, nameOverride, onCreated)
+                        },
+                        isDownloadingLink = isDownloadingLink,
+                        linkDownloadStatus = linkDownloadStatus,
+                        onDownloadFromLink = viewModel::downloadAudioFromLink,
                         onDeletePlaylist = viewModel::deletePlaylist,
                         onDownloadPlaylistOffline = viewModel::downloadPlaylistOffline,
                         onOffloadPlaylistOffline = viewModel::offloadPlaylistOffline,
@@ -599,6 +643,12 @@ private fun NxtTrackMainApp(
                         crossfadeSeconds = crossfadeSeconds,
                         backgroundPlayEnabled = backgroundPlayEnabled,
                         speakerKillSwitchEnabled = speakerKillSwitchEnabled,
+                        glassBlurDp = glassBlurDp,
+                        glassTintAlpha = glassTintAlpha,
+                        glassNoiseFactor = glassNoiseFactor,
+                        glassRefraction = glassRefraction,
+                        preferredLanguages = preferredLanguages,
+                        preferredArtists = preferredArtists,
                         downloadQuality = downloadQuality,
                         blacklistedSongs = blacklistedSongs,
                         downloadsSizeBytes = downloadsSizeBytes,
@@ -611,6 +661,11 @@ private fun NxtTrackMainApp(
                         onChangeCrossfadeSeconds = viewModel::setCrossfadeSeconds,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
                         onToggleSpeakerKillSwitch = viewModel::setSpeakerKillSwitchEnabled,
+                        onChangeGlassBlur = viewModel::setGlassBlurDp,
+                        onChangeGlassTintAlpha = viewModel::setGlassTintAlpha,
+                        onChangeGlassNoise = viewModel::setGlassNoiseFactor,
+                        onChangeGlassRefraction = viewModel::setGlassRefraction,
+                        onUpdateMusicTaste = viewModel::updateMusicTaste,
                         onSelectQuality = viewModel::setDownloadQuality,
                         eqEnabled = eqEnabled,
                         eqSummary = if (eqPresetId == "custom") "Custom tuning" else (AudioEffectsManager.PRESETS.firstOrNull { it.id == eqPresetId }?.name ?: "Active"),
@@ -665,14 +720,26 @@ private fun NxtTrackMainApp(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsTopHeight(WindowInsets.statusBars)
-                .hazeChild(
-                    state = navHazeState,
-                    style = HazeStyle(
-                        tint = palette.background.copy(alpha = if (palette.isDark) 0.58f else 0.65f),
-                        blurRadius = 20.dp,
-                        noiseFactor = 0.04f
-                    )
-                )
+                .let { m ->
+                    if (liquidBackdropState.isSupported) {
+                        m.frostedGlassSurface(
+                            shape = androidx.compose.ui.graphics.RectangleShape,
+                            hazeState = navHazeState,
+                            blurRadius = (glassBlurDp * 0.85f).coerceIn(0f, 38f).dp,
+                            refractionOverride = 0f,
+                            drawBorder = false
+                        )
+                    } else {
+                        m.hazeChild(
+                            state = navHazeState,
+                            style = HazeStyle(
+                                tint = palette.background.copy(alpha = glassTintAlpha.coerceIn(0.18f, 0.90f)),
+                                blurRadius = (glassBlurDp * 0.85f).coerceIn(4f, 38f).dp,
+                                noiseFactor = glassNoiseFactor.coerceIn(0f, 0.22f)
+                            )
+                        )
+                    }
+                }
         )
 
         // Material 3 Floating Dock (Mini Player + 4-Tab Pixel Nav Bar)
@@ -684,7 +751,7 @@ private fun NxtTrackMainApp(
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             AnimatedVisibility(
-                visible = currentSong != null,
+                visible = showMiniPlayer,
                 enter = slideInVertically(spring(dampingRatio = 0.72f, stiffness = 360f)) { it / 2 } +
                     fadeIn(tween(240, easing = EaseInOutCubic)),
                 exit = slideOutVertically(tween(200, easing = EaseInOutCubic)) { it / 2 } +
@@ -791,6 +858,7 @@ private fun NxtTrackMainApp(
             miniBarBounds = miniBarBounds,
             miniArtBounds = miniArtBounds
         )
+    }
     }
 
     sheetSong?.let { target ->

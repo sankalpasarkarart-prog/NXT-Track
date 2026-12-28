@@ -24,8 +24,11 @@ class BeatAnalyzer : TeeAudioProcessor.AudioBufferSink {
     var liveBassPulse: Float = 0f
         private set
 
+    @Volatile
     private var sampleRateHz = 44100
+    @Volatile
     private var channelCount = 2
+    @Volatile
     private var encoding = C.ENCODING_PCM_16BIT
 
     private var lowPassSample = 0f
@@ -45,17 +48,21 @@ class BeatAnalyzer : TeeAudioProcessor.AudioBufferSink {
         if (remaining <= 0) return
 
         val ch = channelCount.coerceAtLeast(1)
+        val enc = encoding
         var bassSqSum = 0.0
         var totalSqSum = 0.0
         var count = 0
 
-        if (encoding == C.ENCODING_PCM_FLOAT) {
+        if (enc == C.ENCODING_PCM_FLOAT) {
             val fBuf = dup.asFloatBuffer()
-            val totalFrames = fBuf.remaining() / ch
+            val fRem = fBuf.remaining()
+            val totalFrames = fRem / ch
+            if (totalFrames <= 0) return
             val stride = (totalFrames / 48).coerceAtLeast(1)
             var frame = 0
             while (frame < totalFrames) {
                 val idx = frame * ch
+                if (idx >= fRem) break
                 val s = fBuf.get(idx).coerceIn(-1f, 1f)
                 lowPassSample = lowPassSample * 0.86f + s * 0.14f
                 bassSqSum += (lowPassSample * lowPassSample).toDouble()
@@ -65,11 +72,14 @@ class BeatAnalyzer : TeeAudioProcessor.AudioBufferSink {
             }
         } else {
             val sBuf = dup.asShortBuffer()
-            val totalFrames = sBuf.remaining() / ch
+            val sRem = sBuf.remaining()
+            val totalFrames = sRem / ch
+            if (totalFrames <= 0) return
             val stride = (totalFrames / 48).coerceAtLeast(1)
             var frame = 0
             while (frame < totalFrames) {
                 val idx = frame * ch
+                if (idx >= sRem) break
                 val s = sBuf.get(idx).toFloat() / 32768f
                 lowPassSample = lowPassSample * 0.86f + s * 0.14f
                 bassSqSum += (lowPassSample * lowPassSample).toDouble()

@@ -198,16 +198,27 @@ class LocalPlaylistGenerator(
         preferredLanguages: List<String>,
         preferredArtists: List<String>,
         blacklistedIds: Set<String>,
-        hiddenIds: Set<String>
+        hiddenIds: Set<String>,
+        selectedMood: String? = null,
+        selectedLanguage: String? = null
     ): GeneratedPlaylistDraft = withContext(Dispatchers.IO) {
-        val rawPrompt = "${playlistName.trim()} ${description.trim()}".trim()
+        val moodClean = selectedMood?.trim()?.takeIf { it.isNotBlank() }
+        val langClean = selectedLanguage?.trim()?.takeIf { it.isNotBlank() }
+        val rawPrompt = listOfNotNull(
+            playlistName.trim().takeIf { it.isNotBlank() },
+            description.trim().takeIf { it.isNotBlank() },
+            moodClean,
+            langClean
+        ).joinToString(" ").trim()
         val promptLower = rawPrompt.lowercase()
         val promptTokens = tokenize(rawPrompt)
         val excluded = blacklistedIds + hiddenIds
 
-        // 1. Parse Languages from Prompt (or fall back gently to user's taste languages only when unscoped)
+        // 1. Parse Languages from explicit selection + Prompt
         val detectedLanguages = mutableListOf<String>()
+        if (langClean != null) detectedLanguages.add(langClean)
         languageAliases.forEach { (lang, aliases) ->
+            if (lang in detectedLanguages) return@forEach
             val matched = aliases.any { alias ->
                 if (' ' in alias) promptLower.contains(alias) else alias in promptTokens
             }
@@ -273,13 +284,20 @@ class LocalPlaylistGenerator(
             queries.add("$coreSubject top music")
         }
 
-        // 5. Execute Parallel YouTube Music Search Retrieval
+        // 5. Execute Parallel YouTube Music Search Retrieval + Watch-Next graph expansion
         val fetchedLists = coroutineScope {
-            queries.take(6).map { q ->
+            val searchJobs = queries.take(6).map { q ->
                 async {
                     runCatching { ytMusic.searchSongs(q, limit = 16) }.getOrDefault(emptyList())
                 }
-            }.awaitAll()
+            }
+            val seedVideo = localLibraryPool.firstOrNull { it.isLiked && it.effectiveVideoId != null }?.effectiveVideoId
+            val radioJob = async {
+                if (seedVideo != null && detectedArtists.isEmpty()) {
+                    runCatching { ytMusic.getUpNextRadio(seedVideo).take(10) }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+            searchJobs.awaitAll() + listOf(radioJob.await())
         }
 
         // Deduplicate & Filter Unwanted Versions Unless Requested
@@ -433,13 +451,16 @@ class LocalPlaylistGenerator(
         // Flow sequencing: interleave repeated primary artists cleanly so consecutive tracks feel varied
         val sequenced = interleaveByArtist(selected)
 
-        val moodSummary = scoredConcepts.joinToString(", ") { it.label }.ifBlank { "Custom Blend" }
+        val moodSummary = listOfNotNull(
+            moodClean,
+            langClean
+        ).ifEmpty { scoredConcepts.map { it.label } }.joinToString(" • ").ifBlank { "Custom Blend" }
         GeneratedPlaylistDraft(
             songs = sequenced,
             detectedMoods = scoredConcepts.map { it.label },
             detectedLanguages = detectedLanguages,
             detectedArtists = detectedArtists,
-            summary = "Local AI curated ${sequenced.size} tracks ($moodSummary)"
+            summary = "Curated ${sequenced.size} tracks ($moodSummary)"
         )
     }
 

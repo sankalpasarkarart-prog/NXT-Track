@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -43,7 +47,9 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Shield
@@ -85,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purpleglass.music.BuildConfig
 import com.purpleglass.music.R
+import com.purpleglass.music.data.ai.IndianMusicCatalog
 import com.purpleglass.music.model.DownloadQuality
 import com.purpleglass.music.model.Song
 import com.purpleglass.music.ui.MainViewModel
@@ -99,6 +106,7 @@ import com.purpleglass.music.ui.theme.SfProFontFamily
 import com.purpleglass.music.ui.theme.expressiveTouchReactive
 import com.purpleglass.music.util.Haptics
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     userName: String,
@@ -109,6 +117,12 @@ fun SettingsScreen(
     crossfadeSeconds: Int,
     backgroundPlayEnabled: Boolean = true,
     speakerKillSwitchEnabled: Boolean = false,
+    glassBlurDp: Float = 28f,
+    glassTintAlpha: Float = 0.66f,
+    glassNoiseFactor: Float = 0.06f,
+    glassRefraction: Float = 0.45f,
+    preferredLanguages: List<String> = emptyList(),
+    preferredArtists: List<String> = emptyList(),
     downloadQuality: DownloadQuality,
     blacklistedSongs: List<Song>,
     downloadsSizeBytes: Long,
@@ -121,6 +135,11 @@ fun SettingsScreen(
     onChangeCrossfadeSeconds: (Int) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit = {},
     onToggleSpeakerKillSwitch: (Boolean) -> Unit = {},
+    onChangeGlassBlur: (Float) -> Unit = {},
+    onChangeGlassTintAlpha: (Float) -> Unit = {},
+    onChangeGlassNoise: (Float) -> Unit = {},
+    onChangeGlassRefraction: (Float) -> Unit = {},
+    onUpdateMusicTaste: (List<String>, List<String>) -> Unit = { _, _ -> },
     onSelectQuality: (DownloadQuality) -> Unit,
     eqEnabled: Boolean = false,
     eqSummary: String = "Studio presets & custom bands",
@@ -142,6 +161,8 @@ fun SettingsScreen(
     var showBlacklistDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showHelpFeedbackDialog by remember { mutableStateOf(false) }
+    var showLanguagesDialog by remember { mutableStateOf(false) }
+    var showArtistsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { onRefreshStats() }
 
@@ -172,8 +193,9 @@ fun SettingsScreen(
                                     text = "Settings",
                                     color = palette.textPrimary,
                                     fontFamily = SatoshiFontFamily,
-                                    fontSize = 29.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 30.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = (-0.6).sp
                                 )
                                 Text(
                                     text = "Personalize NXT Track",
@@ -282,6 +304,237 @@ fun SettingsScreen(
                                         uncheckedTrackColor = palette.surfaceHighest
                                     )
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Liquid Frosted Glass Transparency & Blur Sliders
+                item {
+                    ScrollRevealItem(itemKey = "set_glass_fx", staggerIndex = 2) {
+                        ExpressiveSurface(
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = palette.surface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.BlurOn, contentDescription = null, tint = palette.onSecondaryContainer)
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Frosted Glass Effect",
+                                            color = palette.textPrimary,
+                                            fontFamily = SatoshiFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.5.sp
+                                        )
+                                        Text(
+                                            text = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                "Real-time AGSL optical refraction active (Android ${android.os.Build.VERSION.RELEASE})"
+                                            } else {
+                                                "Blur fallback active (live bending requires Android 13+)"
+                                            },
+                                            color = palette.textSecondary,
+                                            fontFamily = SfProFontFamily,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Blur Intensity", color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
+                                    Text("${glassBlurDp.roundToInt()} dp", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                }
+                                Slider(
+                                    value = glassBlurDp,
+                                    onValueChange = { onChangeGlassBlur(it) },
+                                    valueRange = 0f..44f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = palette.primary,
+                                        activeTrackColor = palette.primary,
+                                        inactiveTrackColor = palette.surfaceHighest
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Glass Tint / Frost", color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
+                                    Text("${(glassTintAlpha * 100).roundToInt()}%", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                }
+                                Slider(
+                                    value = glassTintAlpha,
+                                    onValueChange = { onChangeGlassTintAlpha(it) },
+                                    valueRange = 0.10f..0.92f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = palette.primary,
+                                        activeTrackColor = palette.primary,
+                                        inactiveTrackColor = palette.surfaceHighest
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Grain / Noise", color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
+                                    Text("${(glassNoiseFactor / 0.22f * 100f).roundToInt().coerceIn(0, 100)}%", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                }
+                                Slider(
+                                    value = glassNoiseFactor,
+                                    onValueChange = { onChangeGlassNoise(it) },
+                                    valueRange = 0f..0.22f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = palette.primary,
+                                        activeTrackColor = palette.primary,
+                                        inactiveTrackColor = palette.surfaceHighest
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Optical Refraction", color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
+                                    Text("${(glassRefraction * 100f).roundToInt().coerceIn(0, 100)}%", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                }
+                                Slider(
+                                    value = glassRefraction,
+                                    onValueChange = { onChangeGlassRefraction(it) },
+                                    valueRange = 0f..1f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = palette.primary,
+                                        activeTrackColor = palette.primary,
+                                        inactiveTrackColor = palette.surfaceHighest
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Music Language Preference (App UI remains English)
+                item {
+                    ScrollRevealItem(itemKey = "set_music_langs", staggerIndex = 2) {
+                        ExpressiveSurface(
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = palette.surface,
+                            onClick = { showLanguagesDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Language, contentDescription = null, tint = palette.onPrimaryContainer)
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Music Languages",
+                                        color = palette.textPrimary,
+                                        fontFamily = SatoshiFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp
+                                    )
+                                    Text(
+                                        text = if (preferredLanguages.isEmpty()) {
+                                            "Choose languages for recommendations (App stays English)"
+                                        } else {
+                                            preferredLanguages.joinToString(", ")
+                                        },
+                                        color = palette.textSecondary,
+                                        fontFamily = SfProFontFamily,
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Rounded.Edit, contentDescription = "Edit Languages", tint = palette.primary)
+                            }
+                        }
+                    }
+                }
+
+                // Favorite Artists Preference
+                item {
+                    ScrollRevealItem(itemKey = "set_music_artists", staggerIndex = 2) {
+                        ExpressiveSurface(
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = palette.surface,
+                            onClick = { showArtistsDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = palette.onPrimaryContainer)
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Favorite Artists",
+                                        color = palette.textPrimary,
+                                        fontFamily = SatoshiFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp
+                                    )
+                                    Text(
+                                        text = if (preferredArtists.isEmpty()) {
+                                            "Pick artists to personalize your feed & AI playlists"
+                                        } else {
+                                            preferredArtists.take(5).joinToString(", ") +
+                                                if (preferredArtists.size > 5) " +${preferredArtists.size - 5}" else ""
+                                        },
+                                        color = palette.textSecondary,
+                                        fontFamily = SfProFontFamily,
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Rounded.Edit, contentDescription = "Edit Artists", tint = palette.primary)
                             }
                         }
                     }
@@ -1208,6 +1461,165 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showConfirmDeleteDownloads = false }) {
+                    Text("Cancel", color = palette.textSecondary, fontFamily = SfProFontFamily)
+                }
+            }
+        )
+    }
+
+    if (showLanguagesDialog) {
+        var draftLangs by remember(preferredLanguages) { mutableStateOf(preferredLanguages.toSet()) }
+        AlertDialog(
+            onDismissRequest = { showLanguagesDialog = false },
+            containerColor = palette.surfaceLow,
+            shape = RoundedCornerShape(28.dp),
+            titleContentColor = palette.textPrimary,
+            title = {
+                Text("Music Languages", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "The app interface stays in English. Select the song languages you want recommended.",
+                        color = palette.textSecondary,
+                        fontFamily = SfProFontFamily,
+                        fontSize = 12.5.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IndianMusicCatalog.LANGUAGES.forEach { lang ->
+                            val selected = lang.id in draftLangs
+                            ExpressiveSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = if (selected) palette.primaryContainer else palette.surfaceHigh,
+                                onClick = {
+                                    Haptics.tick(context, view)
+                                    draftLangs = if (selected) draftLangs - lang.id else draftLangs + lang.id
+                                }
+                            ) {
+                                Text(
+                                    text = "${lang.name} • ${lang.nativeLabel}",
+                                    color = if (selected) palette.onPrimaryContainer else palette.textPrimary,
+                                    fontFamily = if (selected) SatoshiFontFamily else SfProFontFamily,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        Haptics.tick(context, view, strong = true)
+                        onUpdateMusicTaste(draftLangs.toList(), preferredArtists)
+                        showLanguagesDialog = false
+                    }
+                ) {
+                    Text("Save", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLanguagesDialog = false }) {
+                    Text("Cancel", color = palette.textSecondary, fontFamily = SfProFontFamily)
+                }
+            }
+        )
+    }
+
+    if (showArtistsDialog) {
+        var draftArtists by remember(preferredArtists) { mutableStateOf(preferredArtists.toSet()) }
+        var customArtist by remember { mutableStateOf("") }
+        val activeLangs = preferredLanguages.ifEmpty { listOf("Hindi", "English") }
+        val catalogArtists = remember(activeLangs) {
+            activeLangs.flatMap { IndianMusicCatalog.ARTISTS_BY_LANGUAGE[it].orEmpty() }
+                .distinctBy { it.name }
+        }
+        AlertDialog(
+            onDismissRequest = { showArtistsDialog = false },
+            containerColor = palette.surfaceLow,
+            shape = RoundedCornerShape(28.dp),
+            titleContentColor = palette.textPrimary,
+            title = {
+                Text("Favorite Artists", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customArtist,
+                        onValueChange = { customArtist = it },
+                        placeholder = { Text("Add any artist name…", fontFamily = SfProFontFamily, fontSize = 13.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        trailingIcon = {
+                            if (customArtist.isNotBlank()) {
+                                TextButton(onClick = {
+                                    draftArtists = draftArtists + customArtist.trim()
+                                    customArtist = ""
+                                }) {
+                                    Text("Add", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.primary,
+                            unfocusedBorderColor = palette.outline,
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val allNames = (draftArtists + catalogArtists.map { it.name }).distinct()
+                        allNames.forEach { name ->
+                            val selected = name in draftArtists
+                            ExpressiveSurface(
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = if (selected) palette.primaryContainer else palette.surfaceHigh,
+                                onClick = {
+                                    Haptics.tick(context, view)
+                                    draftArtists = if (selected) draftArtists - name else draftArtists + name
+                                }
+                            ) {
+                                Text(
+                                    text = name,
+                                    color = if (selected) palette.onPrimaryContainer else palette.textPrimary,
+                                    fontFamily = if (selected) SatoshiFontFamily else SfProFontFamily,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        Haptics.tick(context, view, strong = true)
+                        onUpdateMusicTaste(preferredLanguages, draftArtists.toList())
+                        showArtistsDialog = false
+                    }
+                ) {
+                    Text("Save", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showArtistsDialog = false }) {
                     Text("Cancel", color = palette.textSecondary, fontFamily = SfProFontFamily)
                 }
             }

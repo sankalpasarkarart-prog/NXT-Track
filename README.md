@@ -1,14 +1,17 @@
 <div align="center">
   <img src="assets/logo.png" alt="NXT Track Logo" width="120" height="120" />
-  <h1>NXT Track</h1>
-  <p><strong>Free, Open-Source, Zero-Telemetry Android Music Player</strong></p>
+  <h1>NXT Track — Free Open-Source Android Music Player</h1>
+  <p><strong>Free, ad-free, zero-telemetry Android music player built with Kotlin &amp; Jetpack Compose</strong></p>
   <p>
+    <a href="https://sankalpasarkarart-prog.github.io/NXT-Track/"><img src="https://img.shields.io/badge/Website-NXT%20Track-132A13?style=flat-square" alt="Website" /></a>
+    <a href="https://github.com/sankalpasarkarart-prog/NXT-Track/releases/latest"><img src="https://img.shields.io/badge/Release-v26.0.0-2E7D32?style=flat-square" alt="Latest Release v26.0.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-2E7D32?style=flat-square" alt="License: GPLv3" /></a>
     <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026%2B)-1B5E20?style=flat-square" alt="Android 8.0+" />
     <img src="https://img.shields.io/badge/Telemetry-Zero%20Trackers%20%2F%20No%20Ads-00695C?style=flat-square" alt="Zero Telemetry" />
-    <img src="https://img.shields.io/badge/AI-100%25%20On--Device%20Local-388E3C?style=flat-square" alt="100% On-Device AI" />
   </p>
 </div>
+
+**NXT Track** is a free music app for Android (8.0+) featuring YouTube Music streaming, synced lyrics, offline downloads, audio extraction by video link, real-time AGSL Liquid Glass UI, equalizer, crossfade, worldwide charts, and 100% on-device AI playlists — with zero ads and zero tracking. Visit the **[NXT Track Official Page](https://sankalpasarkarart-prog.github.io/NXT-Track/)** or **[Download v26.0.0 APK](https://github.com/sankalpasarkarart-prog/NXT-Track/releases/tag/v26.0.0)**.
 
 > **Non-Commercial & Educational Notice:** NXT Track is a free, non-commercial, personal open-source media client. It contains **no ads, no subscriptions, and no copyrighted audio files**. It is not affiliated with or endorsed by Google LLC, YouTube, YouTube Music, Spotify AB, or Deezer. Read [`DISCLAIMER.md`](DISCLAIMER.md) for full details.
 

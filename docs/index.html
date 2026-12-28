@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NXT Track — Free Open-Source Android Music Player</title>
+  <meta name="description" content="NXT Track is a free, open-source, ad-free Android music player with YouTube Music streaming, synced lyrics, offline downloads, real-time AGSL liquid glass UI, equalizer, crossfade, and 100% on-device AI playlists." />
+  <meta name="keywords" content="NXT Track, free music app, Android music player, open source music player, ad-free music app, YouTube Music client, offline music player, synced lyrics, GPLv3" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://sankalpasarkarart-prog.github.io/NXT-Track/" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="NXT Track — Free Open-Source Android Music Player" />
+  <meta property="og:description" content="Stream, download offline, view synced lyrics, and generate on-device AI playlists with zero ads and zero tracking on Android 8.0+." />
+  <meta property="og:url" content="https://sankalpasarkarart-prog.github.io/NXT-Track/" />
+  <meta property="og:image" content="https://sankalpasarkarart-prog.github.io/NXT-Track/logo.png" />
+
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="NXT Track — Free Open-Source Android Music Player" />
+  <meta name="twitter:description" content="Zero ads, zero trackers, GPLv3 open source. Real-time Liquid Glass UI, crossfade, equalizer, lyrics, and offline downloads." />
+  <meta name="twitter:image" content="https://sankalpasarkarart-prog.github.io/NXT-Track/logo.png" />
+
+  <link rel="icon" type="image/png" href="logo.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "NXT Track",
+    "alternateName": "NXT Track Music Player",
+    "applicationCategory": "MusicApplication",
+    "operatingSystem": "Android 8.0+",
+    "softwareVersion": "26.0.0",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "url": "https://sankalpasarkarart-prog.github.io/NXT-Track/",
+    "downloadUrl": "https://github.com/sankalpasarkarart-prog/NXT-Track/releases/download/v26.0.0/NXTTrack-v26.0.0.apk",
+    "codeRepository": "https://github.com/sankalpasarkarart-prog/NXT-Track",
+    "image": "https://sankalpasarkarart-prog.github.io/NXT-Track/logo.png",
+    "description": "Free, open-source, zero-telemetry Android music player with YouTube Music streaming, synced lyrics, offline downloads, real-time AGSL liquid glass UI, equalizer, crossfade, and 100% on-device AI playlists."
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #050805;
+      --surface: #111911;
+      --surface-high: #192419;
+      --border: rgba(150, 227, 154, 0.16);
+      --brand: #132a13;
+      --accent: #96e39a;
+      --text: #f3f7f3;
+      --muted: #b0c1b0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 18% 12%, #132a13 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; padding: 48px 20px 64px; }
+    header { text-align: center; padding: 28px 0 36px; }
+    .logo {
+      width: 108px; height: 108px; border-radius: 26px;
+      border: 1px solid var(--border);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+      margin-bottom: 18px;
+    }
+    h1 { font-size: clamp(2.1rem, 5vw, 3rem); letter-spacing: -0.03em; margin-bottom: 10px; }
+    .lead { max-width: 640px; margin: 0 auto 24px; color: var(--muted); font-size: 1.05rem; }
+    .badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 26px; }
+    .badge {
+      font-size: 0.78rem; font-weight: 600; color: var(--accent);
+      background: rgba(19, 42, 19, 0.85); border: 1px solid var(--border);
+      padding: 5px 12px; border-radius: 999px;
+    }
+    .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+    .btn {
+      display: inline-block; text-decoration: none; font-weight: 700;
+      padding: 13px 22px; border-radius: 18px; transition: transform 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-2px); }
+    .btn-primary { background: var(--accent); color: #062108; }
+    .btn-secondary { background: var(--surface-high); color: var(--text); border: 1px solid var(--border); }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px; margin: 36px 0;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 22px; padding: 20px;
+    }
+    .card h2 { font-size: 1.02rem; color: var(--accent); margin-bottom: 6px; }
+    .card p { font-size: 0.92rem; color: var(--muted); }
+    .verify {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 22px; padding: 22px; margin-top: 12px;
+    }
+    .verify h2 { font-size: 1.1rem; margin-bottom: 8px; }
+    .verify p, .verify li { color: var(--muted); font-size: 0.92rem; }
+    .verify ul { padding-left: 18px; margin-top: 8px; }
+    code {
+      display: inline-block; background: #0a100a; color: var(--accent);
+      padding: 2px 6px; border-radius: 6px; font-size: 0.82rem; word-break: break-all;
+    }
+    footer {
+      text-align: center; color: var(--muted); font-size: 0.84rem;
+      margin-top: 40px; border-top: 1px solid var(--border); padding-top: 20px;
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <img src="logo.png" alt="NXT Track app icon" class="logo" width="108" height="108" />
+      <h1>NXT Track</h1>
+      <p class="lead">
+        A free, open-source, zero-telemetry Android music player built with Kotlin and Jetpack Compose.
+        Zero ads, zero trackers, zero login required.
+      </p>
+      <div class="badges">
+        <span class="badge">Free &amp; GPLv3 Open Source</span>
+        <span class="badge">Android 8.0+ (API 26+)</span>
+        <span class="badge">Latest: v26.0.0</span>
+        <span class="badge">Zero Ads / Zero Tracking</span>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/sankalpasarkarart-prog/NXT-Track/releases/download/v26.0.0/NXTTrack-v26.0.0.apk">Download v26.0.0 APK (20.7 MB)</a>
+        <a class="btn btn-secondary" href="https://github.com/sankalpasarkarart-prog/NXT-Track">View Source on GitHub</a>
+        <a class="btn btn-secondary" href="https://github.com/sankalpasarkarart-prog/NXT-Track/releases">All Releases</a>
+      </div>
+    </header>
+
+    <section class="grid" aria-label="Features">
+      <article class="card">
+        <h2>Real-Time AGSL Liquid Glass UI</h2>
+        <p>Physics-based optical refraction, Snell's Law rim bending, chromatic dispersion, blur, and micro-grain on Android 13+ GPUs, with Haze blur fallback on Android 8–12.</p>
+      </article>
+      <article class="card">
+        <h2>Playback, Crossfade &amp; Equalizer</h2>
+        <p>Media3 ExoPlayer with 1s–10s equal-power crossfade, multi-band EQ presets, audio output switching, smart preload, and beat-reactive timeline animations.</p>
+      </article>
+      <article class="card">
+        <h2>Offline Vault &amp; Link Extractor</h2>
+        <p>Download playlists offline, export local MP3s &amp; ringtones, or paste public YouTube/Instagram/video links to extract audio straight into your Library.</p>
+      </article>
+      <article class="card">
+        <h2>On-Device AI &amp; Privacy</h2>
+        <p>Taste recommendations and AI playlist generation run strictly on your device using Kotlin NLP + TF-IDF ranking — no cloud AI APIs, no telemetry, plus Incognito mode.</p>
+      </article>
+      <article class="card">
+        <h2>Synced Lyrics &amp; Worldwide Charts</h2>
+        <p>Fetch synced (.lrc) and plain lyrics, browse Global, India, and 50+ country charts, and import playlists from Spotify, JioSaavn, Amazon Music, and YouTube Music.</p>
+      </article>
+      <article class="card">
+        <h2>Google Assistant &amp; Widgets</h2>
+        <p>Full Media3 MediaLibraryService integration for voice commands, lockscreen controls, background playback toggle, and home screen widgets.</p>
+      </article>
+    </section>
+
+    <section class="verify">
+      <h2>Verify Your Download (v26.0.0)</h2>
+      <p>Every APK is compiled from public source code in this repository under the GNU GPL v3.0 license.</p>
+      <ul>
+        <li>Release page: <a href="https://github.com/sankalpasarkarart-prog/NXT-Track/releases/tag/v26.0.0" style="color:var(--accent)">github.com/sankalpasarkarart-prog/NXT-Track/releases/tag/v26.0.0</a></li>
+        <li>SHA-256: <code>D1AF6DBCDD8D4C0A40A3C42516B4FACC5E4702BC1A67BC91647044D34761CEFF</code></li>
+        <li>Package ID: <code>com.purpleglass.music</code> (versionCode <code>27</code>)</li>
+      </ul>
+    </section>
+
+    <footer>
+      <p>Non-commercial open-source media client. Not affiliated with Google LLC, YouTube, Spotify AB, or Deezer.</p>
+      <p style="margin-top:8px">
+        <a href="https://github.com/sankalpasarkarart-prog/NXT-Track/blob/main/DISCLAIMER.md">Disclaimer</a> &middot;
+        <a href="https://github.com/sankalpasarkarart-prog/NXT-Track/blob/main/PRIVACY.md">Privacy</a> &middot;
+        <a href="https://github.com/sankalpasarkarart-prog/NXT-Track/blob/main/LICENSE">GPL-3.0 License</a>
+      </p>
+    </footer>
+  </main>
+</body>
+</html>

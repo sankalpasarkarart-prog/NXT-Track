@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://sankalpasarkarart-prog.github.io/NXT-Track/sitemap.xml

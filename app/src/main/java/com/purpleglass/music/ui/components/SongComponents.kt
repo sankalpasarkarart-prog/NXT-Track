@@ -1,13 +1,20 @@
 package com.purpleglass.music.ui.components
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutCubic
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +23,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,19 +67,26 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +101,8 @@ import com.purpleglass.music.data.remote.YouTubeMusicEngine
 import com.purpleglass.music.model.DownloadProgress
 import com.purpleglass.music.model.Playlist
 import com.purpleglass.music.model.Song
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
+import com.purpleglass.music.ui.theme.LiquidGlassSheetOverlay
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
@@ -252,8 +270,8 @@ fun SongRowItem(
                         Text(
                             text = song.chartMovement,
                             color = when (song.chartMovement) {
-                                "▲", "NEW" -> Color(0xFF4ADE80)
-                                "▼" -> Color(0xFFF87171)
+                                "▲", "NEW" -> palette.textPrimary
+                                "▼" -> palette.textMuted
                                 else -> palette.textMuted
                             },
                             fontFamily = SfProFontFamily,
@@ -352,7 +370,6 @@ fun SongRowItem(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SongOptionsSheet(
     song: Song,
@@ -369,26 +386,26 @@ fun SongOptionsSheet(
     onHideSong: () -> Unit = {},
     onBlacklistSong: () -> Unit = {},
     extraRemoveFromPlaylistLabel: String? = null,
-    onRemoveFromPlaylist: (() -> Unit)? = null
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ArtworkImage(url = song.thumbnailUrl, modifier = Modifier.size(58.dp), cornerRadius = 16.dp)
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.50f,
+        frostMultiplier = 1.48f,
+        maxHeightDp = 590.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ArtworkImage(url = song.thumbnailUrl, modifier = Modifier.size(56.dp), cornerRadius = 16.dp)
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -410,26 +427,32 @@ fun SongOptionsSheet(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
+        }
+    ) { dismissAnimated ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 16.dp)
+        ) {
             SheetOptionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, "Play Next") {
                 onPlayNext()
-                onDismiss()
+                dismissAnimated()
             }
             SheetOptionRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to Queue") {
                 onAddToQueue()
-                onDismiss()
+                dismissAnimated()
             }
             SheetOptionRow(
                 if (song.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 if (song.isLiked) "Remove from Liked Songs" else "Save to Liked Songs"
             ) {
                 onToggleLike()
-                onDismiss()
+                dismissAnimated()
             }
             SheetOptionRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to Playlist") {
-                onDismiss()
+                dismissAnimated()
                 onAddToPlaylist()
             }
             SheetOptionRow(
@@ -437,39 +460,39 @@ fun SongOptionsSheet(
                 if (song.isDownloaded) "Remove Offline Copy (In-App)" else "Download Offline (In-App)"
             ) {
                 onDownloadOrDelete()
-                onDismiss()
+                dismissAnimated()
             }
             SheetOptionRow(Icons.Rounded.Folder, "Download Locally (Internal Storage MP3)") {
-                onDismiss()
+                dismissAnimated()
                 onDownloadLocallyMp3()
             }
             SheetOptionRow(Icons.Rounded.ContentCut, "Set Ringtone / Trim MP3") {
-                onDismiss()
+                dismissAnimated()
                 onCreateRingtone()
             }
             SheetOptionRow(Icons.Rounded.Share, "Share Music Link") {
-                onDismiss()
+                dismissAnimated()
                 onShareSong()
             }
             SheetOptionRow(
                 Icons.AutoMirrored.Rounded.OpenInNew,
                 if (song.effectiveVideoId != null) "Open Original YouTube Video" else "Open Original Source"
             ) {
-                onDismiss()
+                dismissAnimated()
                 onOpenOriginalSource()
             }
             SheetOptionRow(Icons.Rounded.VisibilityOff, "Hide This Track") {
                 onHideSong()
-                onDismiss()
+                dismissAnimated()
             }
             SheetOptionRow(Icons.Rounded.Block, "Block This Song") {
                 onBlacklistSong()
-                onDismiss()
+                dismissAnimated()
             }
             if (extraRemoveFromPlaylistLabel != null && onRemoveFromPlaylist != null) {
                 SheetOptionRow(Icons.Rounded.DeleteOutline, extraRemoveFromPlaylistLabel) {
                     onRemoveFromPlaylist()
-                    onDismiss()
+                    dismissAnimated()
                 }
             }
         }
@@ -486,16 +509,17 @@ private fun SheetOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = if (palette.isDark) 0.04f else 0.22f))
             .expressiveTouchReactive(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(palette.secondaryContainer),
+                .background(palette.secondaryContainer.copy(alpha = 0.85f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = null, tint = palette.onSecondaryContainer, modifier = Modifier.size(18.dp))
@@ -509,6 +533,7 @@ private fun SheetOptionRow(
             fontWeight = FontWeight.Medium
         )
     }
+    Spacer(modifier = Modifier.height(6.dp))
 }
 
 @Composable
@@ -517,148 +542,185 @@ fun PlaylistPickerDialog(
     song: Song,
     onDismiss: () -> Unit,
     onSelectPlaylist: (Playlist) -> Unit,
-    onCreateNewPlaylist: (String) -> Unit
+    onCreateNewPlaylist: (String) -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
     var showCreateInput by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow,
-        titleContentColor = palette.textPrimary,
-        textContentColor = palette.textPrimary,
-        title = {
-            Text("Add to Playlist", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
-        },
-        text = {
-            Column {
-                AnimatedVisibility(
-                    visible = showCreateInput,
-                    enter = fadeIn(tween(220, easing = EaseInOutCubic)),
-                    exit = fadeOut(tween(180))
-                ) {
-                    Column {
-                        OutlinedTextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            placeholder = { Text("Playlist name", fontFamily = SfProFontFamily) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = palette.primary,
-                                unfocusedBorderColor = palette.outline,
-                                focusedTextColor = palette.textPrimary,
-                                unfocusedTextColor = palette.textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.44f,
+        frostMultiplier = 1.48f,
+        maxHeightDp = 460.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Add to Playlist",
+                        color = palette.textPrimary,
+                        fontFamily = SatoshiFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp
+                    )
+                    Text(
+                        text = song.title,
+                        color = palette.textSecondary,
+                        fontFamily = SfProFontFamily,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
+        }
+    ) { dismissAnimated ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 18.dp)
+        ) {
+            AnimatedVisibility(
+                visible = showCreateInput,
+                enter = fadeIn(tween(220, easing = EaseInOutCubic)),
+                exit = fadeOut(tween(180))
+            ) {
+                Column {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        placeholder = {
+                            Text("Playlist name", fontFamily = SfProFontFamily, color = palette.textMuted)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.primary,
+                            unfocusedBorderColor = palette.outline,
+                            focusedContainerColor = palette.surfaceLow.copy(alpha = 0.65f),
+                            unfocusedContainerColor = palette.surfaceLow.copy(alpha = 0.55f),
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary,
+                            cursorColor = palette.primary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showCreateInput = false }) {
+                            Text("Cancel", color = palette.textSecondary, fontFamily = SfProFontFamily)
+                        }
+                        TextButton(
+                            onClick = {
+                                if (newName.isNotBlank()) {
+                                    onCreateNewPlaylist(newName.trim())
+                                    dismissAnimated()
+                                }
+                            }
+                        ) {
+                            Text("Create & Add", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
 
-                if (!showCreateInput) {
+            if (!showCreateInput) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.primaryContainer.copy(alpha = 0.88f))
+                        .clickable { showCreateInput = true }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.onPrimaryContainer)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        "Create New Playlist",
+                        fontFamily = SatoshiFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.onPrimaryContainer
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            LazyColumn(modifier = Modifier.height(220.dp)) {
+                items(playlists, key = { it.id }) { pl ->
+                    val alreadyIn = pl.songs.any { it.id == song.id }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(palette.primaryContainer)
-                            .clickable { showCreateInput = true }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable {
+                                onSelectPlaylist(pl)
+                                dismissAnimated()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.onPrimaryContainer)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            "Create New Playlist",
-                            fontFamily = SfProFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.onPrimaryContainer
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-
-                LazyColumn(modifier = Modifier.height(210.dp)) {
-                    items(playlists, key = { it.id }) { pl ->
-                        val alreadyIn = pl.songs.any { it.id == song.id }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onSelectPlaylist(pl)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(pl.name, color = palette.textPrimary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Medium)
-                                Text("${pl.songs.size} tracks", color = palette.textMuted, fontFamily = SfProFontFamily, fontSize = 12.sp)
-                            }
-                            if (alreadyIn) {
-                                Icon(
-                                    Icons.Rounded.CheckCircle,
-                                    contentDescription = "Added",
-                                    tint = palette.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(pl.name, color = palette.textPrimary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Medium)
+                            Text("${pl.songs.size} tracks", color = palette.textMuted, fontFamily = SfProFontFamily, fontSize = 12.sp)
+                        }
+                        if (alreadyIn) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "Added",
+                                tint = palette.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            if (showCreateInput) {
-                TextButton(
-                    onClick = {
-                        if (newName.isNotBlank()) {
-                            onCreateNewPlaylist(newName.trim())
-                            onDismiss()
-                        }
-                    }
-                ) {
-                    Text("Create & Add", color = palette.primary, fontFamily = SfProFontFamily, fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textSecondary, fontFamily = SfProFontFamily)
             }
         }
-    )
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadModeSheet(
     song: Song,
     onDismiss: () -> Unit,
     onDownloadOffline: () -> Unit,
     onRemoveOffline: () -> Unit,
-    onDownloadLocallyMp3: () -> Unit
+    onDownloadLocallyMp3: () -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.44f,
+        frostMultiplier = 1.48f,
+        maxHeightDp = 360.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 ArtworkImage(url = song.thumbnailUrl, modifier = Modifier.size(54.dp), cornerRadius = 15.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -679,19 +741,24 @@ fun DownloadModeSheet(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
+        }
+    ) { dismissAnimated ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(top = 6.dp, bottom = 20.dp)
+        ) {
             // Option 1: In-app offline vault
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(palette.surfaceHigh)
+                    .background(palette.surfaceHigh.copy(alpha = 0.72f))
                     .expressiveTouchReactive {
                         com.purpleglass.music.util.Haptics.tick(context, view, strong = true)
                         if (song.isDownloaded) onRemoveOffline() else onDownloadOffline()
-                        onDismiss()
+                        dismissAnimated()
                     }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -738,12 +805,12 @@ fun DownloadModeSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(palette.primaryContainer.copy(alpha = 0.72f))
-                    .border(0.8.dp, palette.primary.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+                    .background(palette.primaryContainer.copy(alpha = 0.76f))
+                    .border(0.8.dp, palette.primary.copy(alpha = 0.36f), RoundedCornerShape(20.dp))
                     .expressiveTouchReactive {
                         com.purpleglass.music.util.Haptics.tick(context, view, strong = true)
                         onDownloadLocallyMp3()
-                        onDismiss()
+                        dismissAnimated()
                     }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically

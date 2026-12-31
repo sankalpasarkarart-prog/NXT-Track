@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,52 +111,67 @@ data class EvergreenPalette(
     val danger: Color
 )
 
-val EvergreenHex = Color(0xFF132A13) // Lab 15,-15,12 | RGB 19,42,19 | #132A13
+/**
+ * Golden-ratio & 8dp grid spacing tokens for consistent, breathable UI rhythm.
+ */
+object NxtSpacing {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val screenMargin = 20.dp
+    val xl = 24.dp
+    val phiGap = 26.dp
+    val xxl = 32.dp
+    val sectionGap = 20.dp
+}
+
+val EvergreenHex = Color(0xFF1F1F1F) // Neutral monochrome graphite brand surface (zero green)
 
 private val PixelDarkEvergreen = EvergreenPalette(
     isDark = true,
     evergreenBrand = EvergreenHex,
     background = Color(0xFF000000),
-    surfaceLowest = Color(0xFF080B08),
-    surfaceLow = Color(0xFF101410),
-    surface = Color(0xFF151C15),
-    surfaceHigh = Color(0xFF1C251C),
-    surfaceHighest = Color(0xFF243024),
-    primary = Color(0xFF96E39A),
-    onPrimary = Color(0xFF072109),
-    primaryContainer = EvergreenHex,
-    onPrimaryContainer = Color(0xFFD6F5D7),
-    secondaryContainer = Color(0xFF1E321E),
-    onSecondaryContainer = Color(0xFFCDE8CE),
-    textPrimary = Color(0xFFF3F7F3),
-    textSecondary = Color(0xFFB5C4B5),
-    textMuted = Color(0xFF7B8C7B),
-    outline = Color(0xFF2A382A),
-    frostedTint = Color(0xD9121812),
-    danger = Color(0xFFFF6B6B)
+    surfaceLowest = Color(0xFF0A0A0A),
+    surfaceLow = Color(0xFF111111),
+    surface = Color(0xFF171717),
+    surfaceHigh = Color(0xFF222222),
+    surfaceHighest = Color(0xFF2F2F2F),
+    primary = Color(0xFFFFFFFF),
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF2B2B2B),
+    onPrimaryContainer = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFF1F1F1F),
+    onSecondaryContainer = Color(0xFFEBEBEB),
+    textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFFB3B3B3),
+    textMuted = Color(0xFF7A7A7A),
+    outline = Color(0xFF333333),
+    frostedTint = Color(0xD9121212),
+    danger = Color(0xFFD9D9D9)
 )
 
 private val PixelLightEvergreen = EvergreenPalette(
     isDark = false,
-    evergreenBrand = EvergreenHex,
-    background = Color(0xFFD6E4D6),
-    surfaceLowest = Color(0xFFE2EDE2),
-    surfaceLow = Color(0xFFCCE0CC),
-    surface = Color(0xFFC3D9C3),
-    surfaceHigh = Color(0xFFB7D0B7),
-    surfaceHighest = Color(0xFFA8C5A8),
-    primary = EvergreenHex,
-    onPrimary = Color(0xFFE7F3E7),
-    primaryContainer = Color(0xFF1E421E),
-    onPrimaryContainer = Color(0xFFE6F4E6),
-    secondaryContainer = Color(0xFFADC9AD),
-    onSecondaryContainer = EvergreenHex,
-    textPrimary = Color(0xFF0A1C0A),
-    textSecondary = Color(0xFF234223),
-    textMuted = Color(0xFF426342),
-    outline = Color(0xFF93B293),
-    frostedTint = Color(0xE8D6E4D6),
-    danger = Color(0xFFBA1A1A)
+    evergreenBrand = Color(0xFF121212),
+    background = Color(0xFFF3F3F3),
+    surfaceLowest = Color(0xFFFFFFFF),
+    surfaceLow = Color(0xFFEBEBEB),
+    surface = Color(0xFFE5E5E5),
+    surfaceHigh = Color(0xFFDCDCDC),
+    surfaceHighest = Color(0xFFD0D0D0),
+    primary = Color(0xFF0B0B0B),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF1A1A1A),
+    onPrimaryContainer = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFDCDCDC),
+    onSecondaryContainer = Color(0xFF111111),
+    textPrimary = Color(0xFF0A0A0A),
+    textSecondary = Color(0xFF4A4A4A),
+    textMuted = Color(0xFF757575),
+    outline = Color(0xFFC5C5C5),
+    frostedTint = Color(0xE8F3F3F3),
+    danger = Color(0xFF242424)
 )
 
 val LocalEvergreenColors = staticCompositionLocalOf { PixelDarkEvergreen }
@@ -338,10 +354,10 @@ fun Modifier.expressiveTouchReactive(
 }
 
 data class GlassStyleSettings(
-    val blurDp: Float = 12f,
-    val tintAlpha: Float = 0.24f,
-    val noiseFactor: Float = 0.04f,
-    val refraction: Float = 0.85f
+    val blurDp: Float = 15f,
+    val tintAlpha: Float = 0.60f,
+    val noiseFactor: Float = 0.066f,
+    val refraction: Float = 0.40f
 )
 
 val LocalGlassSettings = compositionLocalOf { GlassStyleSettings() }
@@ -354,6 +370,7 @@ val LocalGlassSettings = compositionLocalOf { GlassStyleSettings() }
 @Composable
 fun RubberBandContainer(
     modifier: Modifier = Modifier,
+    pullOffsetState: MutableFloatState? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -364,6 +381,9 @@ fun RubberBandContainer(
     val dampedOffset = remember(rawPull.value) {
         val v = rawPull.value
         if (abs(v) < 0.5f) 0f else sign(v) * maxPullPx * tanh(abs(v) / 360f)
+    }
+    if (pullOffsetState != null) {
+        pullOffsetState.floatValue = dampedOffset
     }
 
     fun settleToRest() {
@@ -549,17 +569,16 @@ fun Modifier.frostedGlassSurface(
     val effectiveTintAlpha = if (palette.isDark) effectiveDarkAlpha else effectiveLightAlpha
 
     val frostedBaseColor = if (palette.isDark) {
-        Color(0xFF0E160F)
+        Color(0xFF141414)
     } else {
-        // Subtle green-tinted translucent glass — eliminates harsh white glare in light mode
-        Color(0xFFD6E5D6)
+        Color(0xFFEBEBEB)
     }
     val frostedTint = frostedBaseColor.copy(alpha = effectiveTintAlpha)
 
     val edgeColor = if (palette.isDark) {
-        Color.White.copy(alpha = 0.08f + refStrength * 0.10f)
+        Color.White.copy(alpha = 0.12f + refStrength * 0.12f)
     } else {
-        Color(0xFF1E3A25).copy(alpha = 0.06f + refStrength * 0.08f)
+        Color(0xFF141414).copy(alpha = 0.08f + refStrength * 0.10f)
     }
 
     val useAgsl = hazeState != null &&
@@ -620,18 +639,18 @@ fun Modifier.frostedGlassSurface(
             val n2 = 1.0f + 0.52f * refStrength
             val fresnelR0 = (((1f - n2) / (1f + n2)) * ((1f - n2) / (1f + n2))).coerceIn(0f, 0.12f)
             val meniscusBrush = Brush.verticalGradient(
-                0.0f to (if (palette.isDark) Color.White else Color(0xFFBFE0C6))
-                    .copy(alpha = (0.04f + fresnelR0 * 2.0f) * refStrength),
+                0.0f to (if (palette.isDark) Color.White else Color(0xFFFFFFFF))
+                    .copy(alpha = (0.06f + fresnelR0 * 2.2f) * refStrength),
                 0.18f to Color.Transparent,
                 0.82f to Color.Transparent,
-                1.0f to (if (palette.isDark) Color(0xFF9EE6B2) else Color(0xFF285535))
-                    .copy(alpha = (0.03f + fresnelR0 * 1.2f) * refStrength)
+                1.0f to (if (palette.isDark) Color(0xFFD0D0D0) else Color(0xFF202020))
+                    .copy(alpha = (0.04f + fresnelR0 * 1.4f) * refStrength)
             )
             val dispersionBrush = Brush.horizontalGradient(
-                0.0f to Color(0xFF7AF0C8).copy(alpha = 0.12f * refStrength),
-                0.12f to Color.Transparent,
-                0.88f to Color.Transparent,
-                1.0f to Color(0xFFF6E2B3).copy(alpha = (if (palette.isDark) 0.10f else 0.07f) * refStrength)
+                0.0f to Color.White.copy(alpha = 0.14f * refStrength),
+                0.14f to Color.Transparent,
+                0.86f to Color.Transparent,
+                1.0f to Color(0xFFCCCCCC).copy(alpha = (if (palette.isDark) 0.12f else 0.09f) * refStrength)
             )
             val bevelStroke = Stroke(width = (1.0f + refStrength * 2.0f).dp.toPx())
             val outerEdgeStroke = Stroke(width = 0.85.dp.toPx())

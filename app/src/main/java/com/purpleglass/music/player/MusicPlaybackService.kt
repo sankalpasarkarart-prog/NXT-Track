@@ -119,11 +119,12 @@ class MusicPlaybackService : MediaLibraryService() {
 
         val fastLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25_000, // minBufferMs - absorb brief mobile/Wi-Fi hiccups without stopping
-                120_000, // maxBufferMs
-                450,    // bufferForPlaybackMs (snappy start!)
-                1_500   // bufferForPlaybackAfterRebufferMs
+                60_000,  // minBufferMs - 60s cushion survives tunnels & vehicle signal dropouts
+                360_000, // maxBufferMs - up to 6 minutes (full track) buffered ahead in RAM
+                400,     // bufferForPlaybackMs (instant start!)
+                1_200    // bufferForPlaybackAfterRebufferMs (snappy resume)
             )
+            .setBackBuffer(60_000, true) // Keep 60s played audio in RAM for zero-network rewind
             .build()
 
         val audioAttributes = AudioAttributes.Builder()

@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.sp
 import com.purpleglass.music.model.Song
 import com.purpleglass.music.ui.RingtoneUiState
 import com.purpleglass.music.ui.components.ArtworkImage
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
+import com.purpleglass.music.ui.theme.LiquidGlassSheetOverlay
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
@@ -76,7 +78,6 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.math.sin
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RingtoneTrimmerSheet(
     state: RingtoneUiState,
@@ -84,7 +85,8 @@ fun RingtoneTrimmerSheet(
     onDismiss: () -> Unit,
     onPreviewSegment: (Song, Long) -> Unit,
     onSaveRingtone: (Song, Long, Long) -> Unit,
-    onDownloadClipAsMp3: (Song, Long, Long) -> Unit
+    onDownloadClipAsMp3: (Song, Long, Long) -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val song = state.song ?: return
     val palette = LocalEvergreenColors.current
@@ -102,21 +104,19 @@ fun RingtoneTrimmerSheet(
         endMs = minOf(30_000L, totalDurationMs)
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = palette.surfaceLow,
-        contentColor = palette.textPrimary,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.44f,
+        frostMultiplier = 1.48f,
+        maxHeightDp = 620.dp
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp)
+                .padding(top = 6.dp, bottom = 24.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(

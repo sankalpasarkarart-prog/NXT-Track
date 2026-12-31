@@ -1,7 +1,9 @@
 package com.purpleglass.music.ui.screens
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.EaseInOutCubic
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -10,6 +12,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +66,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,10 +74,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,11 +96,16 @@ import com.purpleglass.music.model.Song
 import com.purpleglass.music.ui.components.ArtworkImage
 import com.purpleglass.music.ui.components.SongRowItem
 import com.purpleglass.music.ui.theme.ExpressiveSurface
+import com.purpleglass.music.ui.theme.InteractiveLiquidGlassButton
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
+import com.purpleglass.music.ui.theme.LocalGlassSettings
+import com.purpleglass.music.ui.theme.NxtSpacing
 import com.purpleglass.music.ui.theme.RubberBandContainer
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.ScrollRevealItem
 import com.purpleglass.music.ui.theme.SfProFontFamily
+import com.purpleglass.music.ui.theme.liquidGlassBackdropSource
 import com.purpleglass.music.util.Haptics
 
 private sealed interface LibraryView {
@@ -156,120 +171,144 @@ fun LibraryScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
-        val sidePad = if (isWide) 28.dp else 18.dp
+        val sidePad = if (isWide) 32.dp else NxtSpacing.screenMargin
 
         AnimatedContent(
             targetState = currentView,
             transitionSpec = {
-                (fadeIn(tween(260, easing = EaseInOutCubic)) +
+                ((fadeIn(tween(260, easing = EaseInOutCubic)) +
                     slideInHorizontally(tween(260, easing = EaseInOutCubic)) { it / 10 }) togetherWith
                     (fadeOut(tween(180, easing = EaseInOutCubic)) +
-                        slideOutHorizontally(tween(180, easing = EaseInOutCubic)) { -it / 10 })
+                        slideOutHorizontally(tween(180, easing = EaseInOutCubic)) { -it / 10 }))
+                    .using(SizeTransform(clip = false))
             },
             label = "libraryNav"
         ) { view ->
             when (view) {
                 LibraryView.Root -> {
-                    RubberBandContainer {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                top = 18.dp,
-                                bottom = bottomPadding,
-                                start = sidePad,
-                                end = sidePad
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            item {
-                                ScrollRevealItem(itemKey = "lib_hdr", staggerIndex = 0) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 12.dp)
-                                        ) {
-                                            Text(
-                                                text = "Library",
-                                                color = palette.textPrimary,
-                                                fontFamily = SatoshiFontFamily,
-                                                fontSize = 30.sp,
-                                                fontWeight = FontWeight.Black,
-                                                letterSpacing = (-0.6).sp
-                                            )
-                                            Text(
-                                                text = "Liked songs, history, offline downloads & playlists",
-                                                color = palette.textSecondary,
-                                                fontFamily = SfProFontFamily,
-                                                fontSize = 13.sp
-                                            )
-                                        }
+                    val glass = LocalGlassSettings.current
+                    val density = LocalDensity.current
+                    val libraryListState = rememberLazyListState()
+                    val libraryAuraBackdropState = remember { LiquidGlassBackdropState() }
+                    val libraryScrollBackdropState = remember { LiquidGlassBackdropState() }
+                    val headerScrollPx by remember {
+                        derivedStateOf {
+                            if (libraryListState.firstVisibleItemIndex == 0) {
+                                libraryListState.firstVisibleItemScrollOffset.toFloat()
+                            } else 10_000f
+                        }
+                    }
+                    val showFloatingAdd by remember {
+                        derivedStateOf { headerScrollPx < with(density) { 80.dp.toPx() } }
+                    }
 
-                                        ExpressiveSurface(
-                                            shape = CircleShape,
-                                            containerColor = palette.primaryContainer,
-                                            onClick = {
-                                                Haptics.tick(context, hostView)
-                                                dialogMode = PlaylistDialogMode.CHOOSE
-                                            },
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentAlignment = Alignment.Center
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .liquidGlassBackdropSource(libraryScrollBackdropState, palette.background)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .liquidGlassBackdropSource(libraryAuraBackdropState, palette.background)
+                                    .drawBehind {
+                                        drawRect(color = palette.background)
+                                        val a = if (palette.isDark) 0.14f else 0.10f
+                                        drawRect(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(palette.primary.copy(alpha = a), Color.Transparent),
+                                                center = Offset(size.width * 0.82f, size.height * 0.16f),
+                                                radius = size.maxDimension * 0.56f
+                                            )
+                                        )
+                                        drawRect(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(palette.primary.copy(alpha = a * 0.6f), Color.Transparent),
+                                                center = Offset(size.width * 0.18f, size.height * 0.52f),
+                                                radius = size.maxDimension * 0.50f
+                                            )
+                                        )
+                                    }
+                            )
+
+                            RubberBandContainer {
+                                LazyColumn(
+                                    state = libraryListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        top = 22.dp,
+                                        bottom = bottomPadding,
+                                        start = sidePad,
+                                        end = sidePad
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(NxtSpacing.lg)
+                                ) {
+                                    item {
+                                        ScrollRevealItem(itemKey = "lib_hdr", staggerIndex = 0) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(end = 60.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Add,
-                                                    contentDescription = "New Playlist",
-                                                    tint = palette.onPrimaryContainer,
-                                                    modifier = Modifier.size(20.dp)
+                                                Text(
+                                                    text = "Library",
+                                                    color = palette.textPrimary,
+                                                    fontFamily = SatoshiFontFamily,
+                                                    fontSize = 30.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    letterSpacing = (-0.6).sp
+                                                )
+                                                Text(
+                                                    text = "Liked songs, history, offline downloads & playlists",
+                                                    color = palette.textSecondary,
+                                                    fontFamily = SfProFontFamily,
+                                                    fontSize = 13.sp
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            item {
-                                ScrollRevealItem(itemKey = "lib_cards", staggerIndex = 1) {
-                                    val regularDownloads = downloadedSongs.filterNot { it.id.startsWith("link:") }
-                                    val linkDownloads = downloadedSongs.filter { it.id.startsWith("link:") }
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        CollectionCard(
-                                            title = "Liked Songs",
-                                            subtitle = "${likedSongs.size} saved tracks",
-                                            icon = Icons.Rounded.Favorite,
-                                            onOpen = { currentView = LibraryView.Liked },
-                                            onPlayAll = { if (likedSongs.isNotEmpty()) onPlayQueue(likedSongs, 0) }
-                                        )
-                                        CollectionCard(
-                                            title = "Listening History",
-                                            subtitle = "${historySongs.size} played tracks",
-                                            icon = Icons.Rounded.History,
-                                            onOpen = { currentView = LibraryView.History },
-                                            onPlayAll = { if (historySongs.isNotEmpty()) onPlayQueue(historySongs, 0) }
-                                        )
-                                        CollectionCard(
-                                            title = "Downloaded Songs",
-                                            subtitle = "${regularDownloads.size} offline tracks",
-                                            icon = Icons.Rounded.DownloadDone,
-                                            onOpen = { currentView = LibraryView.Offline },
-                                            onPlayAll = { if (regularDownloads.isNotEmpty()) onPlayQueue(regularDownloads, 0) }
-                                        )
-                                        CollectionCard(
-                                            title = "Downloaded by Link",
-                                            subtitle = "${linkDownloads.size} saved from video links",
-                                            icon = Icons.Rounded.Link,
-                                            onOpen = { currentView = LibraryView.DownloadedByLink },
-                                            onPlayAll = { if (linkDownloads.isNotEmpty()) onPlayQueue(linkDownloads, 0) }
-                                        )
+                                    item {
+                                        ScrollRevealItem(itemKey = "lib_cards", staggerIndex = 1) {
+                                            val regularDownloads = downloadedSongs.filterNot { it.id.startsWith("link:") }
+                                            val linkDownloads = downloadedSongs.filter { it.id.startsWith("link:") }
+                                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                CollectionCard(
+                                                    title = "Liked Songs",
+                                                    subtitle = "${likedSongs.size} saved tracks",
+                                                    icon = Icons.Rounded.Favorite,
+                                                    backdropState = libraryAuraBackdropState,
+                                                    onOpen = { currentView = LibraryView.Liked },
+                                                    onPlayAll = { if (likedSongs.isNotEmpty()) onPlayQueue(likedSongs, 0) }
+                                                )
+                                                CollectionCard(
+                                                    title = "Listening History",
+                                                    subtitle = "${historySongs.size} played tracks",
+                                                    icon = Icons.Rounded.History,
+                                                    backdropState = libraryAuraBackdropState,
+                                                    onOpen = { currentView = LibraryView.History },
+                                                    onPlayAll = { if (historySongs.isNotEmpty()) onPlayQueue(historySongs, 0) }
+                                                )
+                                                CollectionCard(
+                                                    title = "Downloaded Songs",
+                                                    subtitle = "${regularDownloads.size} offline tracks",
+                                                    icon = Icons.Rounded.DownloadDone,
+                                                    backdropState = libraryAuraBackdropState,
+                                                    onOpen = { currentView = LibraryView.Offline },
+                                                    onPlayAll = { if (regularDownloads.isNotEmpty()) onPlayQueue(regularDownloads, 0) }
+                                                )
+                                                CollectionCard(
+                                                    title = "Downloaded by Link",
+                                                    subtitle = "${linkDownloads.size} saved from video links",
+                                                    icon = Icons.Rounded.Link,
+                                                    backdropState = libraryAuraBackdropState,
+                                                    onOpen = { currentView = LibraryView.DownloadedByLink },
+                                                    onPlayAll = { if (linkDownloads.isNotEmpty()) onPlayQueue(linkDownloads, 0) }
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-                            }
 
                             item {
                                 ScrollRevealItem(itemKey = "lib_pl_hdr", staggerIndex = 2) {
@@ -414,6 +453,43 @@ fun LibraryScreen(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                            }
+                        }
+
+                        // Floating Interactive Liquid Glass "+" button (same expand/drag/glow as Home buttons)
+                        if (showFloatingAdd) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 12.dp, end = (sidePad - 12.dp).coerceAtLeast(4.dp))
+                                    .graphicsLayer {
+                                        translationY = -headerScrollPx
+                                        alpha = (1f - headerScrollPx / with(density) { 64.dp.toPx() }).coerceIn(0f, 1f)
+                                    }
+                                    .padding(12.dp)
+                            ) {
+                                InteractiveLiquidGlassButton(
+                                    backdropState = libraryScrollBackdropState,
+                                    onClick = {
+                                        Haptics.tick(context, hostView)
+                                        dialogMode = PlaylistDialogMode.CHOOSE
+                                    },
+                                    shape = CircleShape,
+                                    cornerRadiusCapDp = 24.dp,
+                                    refractionOverride = maxOf(glass.refraction, 0.72f),
+                                    maxPullDp = 10.dp,
+                                    pressScaleTarget = 1.12f,
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "New Playlist",
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
                         }
@@ -620,7 +696,7 @@ fun LibraryScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
-                                        tint = Color(0xFFD6F5D7)
+                                        tint = palette.onPrimaryContainer
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -775,7 +851,7 @@ fun LibraryScreen(
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = Color(0xFFD6F5D7),
+                                tint = palette.onPrimaryContainer,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -1008,7 +1084,7 @@ fun LibraryScreen(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.evergreenBrand,
-                            contentColor = Color(0xFFF0FDF4)
+                            contentColor = Color.White
                         ),
                         shape = RoundedCornerShape(18.dp)
                     ) {
@@ -1125,7 +1201,7 @@ fun LibraryScreen(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.evergreenBrand,
-                            contentColor = Color(0xFFF0FDF4)
+                            contentColor = Color.White
                         ),
                         shape = RoundedCornerShape(18.dp)
                     ) {
@@ -1153,11 +1229,15 @@ private fun CollectionCard(
     title: String,
     subtitle: String,
     icon: ImageVector,
+    backdropState: LiquidGlassBackdropState,
     onOpen: () -> Unit,
     onPlayAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalEvergreenColors.current
+    val glass = LocalGlassSettings.current
+    val context = LocalContext.current
+    val view = LocalView.current
     ExpressiveSurface(
         shape = RoundedCornerShape(24.dp),
         containerColor = palette.surface,
@@ -1172,28 +1252,40 @@ private fun CollectionCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(palette.evergreenBrand),
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(palette.evergreenBrand)
+                    .border(0.8.dp, Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.08f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = Color(0xFFD6F5D7), modifier = Modifier.size(25.dp))
+                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(23.dp))
             }
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = palette.textPrimary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
-                Text(subtitle, color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 13.sp)
+                Text(title, color = palette.textPrimary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(subtitle, color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(palette.secondaryContainer),
-                contentAlignment = Alignment.Center
+            InteractiveLiquidGlassButton(
+                backdropState = backdropState,
+                onClick = {
+                    Haptics.tick(context, view, strong = true)
+                    onPlayAll()
+                },
+                shape = CircleShape,
+                cornerRadiusCapDp = 22.dp,
+                tintColorOverride = if (palette.isDark) Color(0xFF282828) else Color(0xFFE4E4E4),
+                tintAlphaOverride = glass.tintAlpha.coerceIn(0.28f, 0.68f),
+                refractionOverride = maxOf(glass.refraction, 0.56f),
+                maxPullDp = 8.dp,
+                pressScaleTarget = 1.12f,
+                modifier = Modifier.size(42.dp)
             ) {
-                IconButton(onClick = onPlayAll) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play All", tint = palette.onSecondaryContainer)
-                }
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = "Play All",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
     }
@@ -1222,69 +1314,111 @@ private fun CollectionDetailView(
     bottomPadding: Dp
 ) {
     val palette = LocalEvergreenColors.current
+    val glass = LocalGlassSettings.current
     val context = LocalContext.current
     val view = LocalView.current
+    val detailAuraBackdrop = remember { LiquidGlassBackdropState() }
 
-    RubberBandContainer {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = 14.dp,
-                bottom = bottomPadding,
-                start = sidePad,
-                end = sidePad
-            ),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ExpressiveSurface(shape = RoundedCornerShape(16.dp), containerColor = palette.surface, onClick = onBack) {
-                        Box(modifier = Modifier.padding(10.dp)) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = palette.textPrimary
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            color = palette.textPrimary,
-                            fontFamily = SatoshiFontFamily,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassBackdropSource(detailAuraBackdrop, palette.background)
+                .drawBehind {
+                    drawRect(color = palette.background)
+                    val a = if (palette.isDark) 0.14f else 0.10f
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(palette.primary.copy(alpha = a), Color.Transparent),
+                            center = Offset(size.width * 0.85f, size.height * 0.12f),
+                            radius = size.maxDimension * 0.50f
                         )
-                        Text(text = subtitle, color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
-                    }
-                    if (onClearAction != null) {
-                        IconButton(onClick = onClearAction) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear History", tint = palette.danger)
-                        }
-                    }
-                    if (songs.isNotEmpty()) {
-                        Button(
-                            onClick = onPlayAll,
-                            shape = RoundedCornerShape(20.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.evergreenBrand,
-                                contentColor = Color(0xFFF0FDF4)
-                            )
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Play", fontFamily = SfProFontFamily, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                    )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+        )
+
+        RubberBandContainer {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = 20.dp,
+                    bottom = bottomPadding,
+                    start = sidePad,
+                    end = sidePad
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ExpressiveSurface(shape = CircleShape, containerColor = palette.surface, onClick = onBack) {
+                            Box(modifier = Modifier.padding(10.dp)) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = palette.textPrimary
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                color = palette.textPrimary,
+                                fontFamily = SatoshiFontFamily,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(text = subtitle, color = palette.textSecondary, fontFamily = SfProFontFamily, fontSize = 12.5.sp)
+                        }
+                        if (onClearAction != null) {
+                            IconButton(onClick = onClearAction) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear History", tint = palette.danger)
+                            }
+                        }
+                        if (songs.isNotEmpty()) {
+                            InteractiveLiquidGlassButton(
+                                backdropState = detailAuraBackdrop,
+                                onClick = {
+                                    Haptics.tick(context, view, strong = true)
+                                    onPlayAll()
+                                },
+                                shape = CircleShape,
+                                cornerRadiusCapDp = 22.dp,
+                                tintColorOverride = if (palette.isDark) Color(0xFF282828) else Color(0xFFE4E4E4),
+                                tintAlphaOverride = glass.tintAlpha.coerceIn(0.28f, 0.68f),
+                                refractionOverride = maxOf(glass.refraction, 0.56f),
+                                maxPullDp = 8.dp,
+                                pressScaleTarget = 1.09f
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        "Play",
+                                        color = palette.textPrimary,
+                                        fontFamily = SatoshiFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
 
             if (onDownloadFromLink != null) {
                 item(key = "link_dl_box") {
@@ -1387,7 +1521,7 @@ private fun CollectionDetailView(
                                     shape = RoundedCornerShape(16.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = palette.evergreenBrand,
-                                        contentColor = Color(0xFFF0FDF4)
+                                        contentColor = Color.White
                                     ),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                                     modifier = Modifier.heightIn(min = 52.dp)
@@ -1396,7 +1530,7 @@ private fun CollectionDetailView(
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = Color(0xFFF0FDF4)
+                                            color = Color.White
                                         )
                                     } else {
                                         Icon(Icons.Rounded.Download, contentDescription = "Download", modifier = Modifier.size(20.dp))
@@ -1561,5 +1695,6 @@ private fun CollectionDetailView(
                 }
             }
         }
+    }
     }
 }

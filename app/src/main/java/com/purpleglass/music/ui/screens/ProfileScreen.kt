@@ -1,6 +1,7 @@
 package com.purpleglass.music.ui.screens
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,7 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -74,11 +79,17 @@ import com.purpleglass.music.ui.components.ProfileAvatarButton
 import com.purpleglass.music.ui.components.SongRowItem
 import com.purpleglass.music.ui.components.formatListeningDuration
 import com.purpleglass.music.ui.theme.ExpressiveSurface
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
+import com.purpleglass.music.ui.theme.LocalGlassSettings
+import com.purpleglass.music.ui.theme.NxtSpacing
 import com.purpleglass.music.ui.theme.RubberBandContainer
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.ScrollRevealItem
 import com.purpleglass.music.ui.theme.SfProFontFamily
+import com.purpleglass.music.ui.theme.expressiveTouchReactive
+import com.purpleglass.music.ui.theme.liquidGlassAgslBackdrop
+import com.purpleglass.music.ui.theme.liquidGlassBackdropSource
 import com.purpleglass.music.util.Haptics
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,19 +133,46 @@ fun ProfileScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
-        val sidePad = if (isWide) 28.dp else 18.dp
+        val sidePad = if (isWide) 32.dp else NxtSpacing.screenMargin
+        val profileAuraBackdropState = remember { LiquidGlassBackdropState() }
 
-        RubberBandContainer {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    top = 18.dp,
-                    bottom = bottomPadding,
-                    start = sidePad,
-                    end = sidePad
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Subtle monochrome ambient backdrop sampled lightly by every Profile glass tile (zero cycle)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassBackdropSource(profileAuraBackdropState, palette.background)
+                    .drawBehind {
+                        drawRect(color = palette.background)
+                        val a = if (palette.isDark) 0.16f else 0.11f
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(palette.primary.copy(alpha = a), Color.Transparent),
+                                center = Offset(size.width * 0.22f, size.height * 0.14f),
+                                radius = size.maxDimension * 0.56f
+                            )
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(palette.primary.copy(alpha = a * 0.7f), Color.Transparent),
+                                center = Offset(size.width * 0.84f, size.height * 0.42f),
+                                radius = size.maxDimension * 0.52f
+                            )
+                        )
+                    }
+            )
+
+            RubberBandContainer {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = 22.dp,
+                        bottom = bottomPadding,
+                        start = sidePad,
+                        end = sidePad
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(NxtSpacing.lg)
+                ) {
                 // Header
                 item {
                     ScrollRevealItem(itemKey = "prof_hdr", staggerIndex = 0) {
@@ -186,9 +224,9 @@ fun ProfileScreen(
                 // Identity Hero Card (Avatar + Edit Name)
                 item {
                     ScrollRevealItem(itemKey = "prof_hero", staggerIndex = 1) {
-                        ExpressiveSurface(
+                        SubtleGlassTile(
+                            backdropState = profileAuraBackdropState,
                             shape = RoundedCornerShape(28.dp),
-                            containerColor = palette.surface,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -217,7 +255,7 @@ fun ProfileScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.CameraAlt,
                                             contentDescription = "Set Profile Picture",
-                                            tint = Color(0xFFD6F5D7),
+                                            tint = Color.White,
                                             modifier = Modifier.size(14.dp)
                                         )
                                     }
@@ -307,6 +345,7 @@ fun ProfileScreen(
                                     subtitle = stats.todayLabel,
                                     icon = Icons.Rounded.Today,
                                     highlighted = true,
+                                    backdropState = profileAuraBackdropState,
                                     modifier = Modifier.weight(1f)
                                 )
                                 PlaybackStatTile(
@@ -315,6 +354,7 @@ fun ProfileScreen(
                                     subtitle = stats.thisMonthLabel,
                                     icon = Icons.Rounded.CalendarMonth,
                                     highlighted = false,
+                                    backdropState = profileAuraBackdropState,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -329,6 +369,7 @@ fun ProfileScreen(
                                     subtitle = stats.previousMonthLabel,
                                     icon = Icons.Rounded.History,
                                     highlighted = false,
+                                    backdropState = profileAuraBackdropState,
                                     modifier = Modifier.weight(1f)
                                 )
                                 PlaybackStatTile(
@@ -337,6 +378,7 @@ fun ProfileScreen(
                                     subtitle = if (stats.monthlyBreakdown.isEmpty()) "All-time" else "${stats.monthlyBreakdown.size} month(s)",
                                     icon = Icons.Rounded.Schedule,
                                     highlighted = false,
+                                    backdropState = profileAuraBackdropState,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -368,9 +410,9 @@ fun ProfileScreen(
                                 )
                             }
 
-                            ExpressiveSurface(
+                            SubtleGlassTile(
+                                backdropState = profileAuraBackdropState,
                                 shape = RoundedCornerShape(24.dp),
-                                containerColor = palette.surface,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 if (stats.monthlyBreakdown.isEmpty()) {
@@ -493,9 +535,9 @@ fun ProfileScreen(
 
                             val topArtist = stats.favoriteArtists.firstOrNull()
                             if (topArtist == null) {
-                                ExpressiveSurface(
+                                SubtleGlassTile(
+                                    backdropState = profileAuraBackdropState,
                                     shape = RoundedCornerShape(22.dp),
-                                    containerColor = palette.surface,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
@@ -507,7 +549,7 @@ fun ProfileScreen(
                                     )
                                 }
                             } else {
-                                TopFavoriteArtistHeroCard(artist = topArtist)
+                                TopFavoriteArtistHeroCard(artist = topArtist, backdropState = profileAuraBackdropState)
 
                                 val runnersUp = stats.favoriteArtists.drop(1)
                                 if (runnersUp.isNotEmpty()) {
@@ -515,9 +557,9 @@ fun ProfileScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         itemsIndexed(runnersUp, key = { _, a -> a.artistName }) { idx, artist ->
-                                            ExpressiveSurface(
+                                            SubtleGlassTile(
+                                                backdropState = profileAuraBackdropState,
                                                 shape = RoundedCornerShape(20.dp),
-                                                containerColor = palette.surface,
                                                 modifier = Modifier.width(142.dp)
                                             ) {
                                                 Column(
@@ -625,9 +667,10 @@ fun ProfileScreen(
                         stats.mostReplayedSongs,
                         key = { _, s -> "replay_${s.id}" }
                     ) { index, song ->
-                        ExpressiveSurface(
+                        SubtleGlassTile(
+                            backdropState = profileAuraBackdropState,
                             shape = RoundedCornerShape(20.dp),
-                            containerColor = if (song.id == currentPlayingId) palette.secondaryContainer else palette.surface,
+                            highlighted = song.id == currentPlayingId,
                             onClick = { onPlaySong(song, stats.mostReplayedSongs) },
                             onLongClick = { onMoreSongOptions(song) },
                             modifier = Modifier.fillMaxWidth()
@@ -760,6 +803,7 @@ fun ProfileScreen(
                 }
             }
         }
+        }
     }
 
     if (showEditNameDialog) {
@@ -849,18 +893,19 @@ private fun PlaybackStatTile(
     subtitle: String,
     icon: ImageVector,
     highlighted: Boolean,
+    backdropState: LiquidGlassBackdropState,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalEvergreenColors.current
-    val bg = if (highlighted) palette.primaryContainer else palette.surface
     val titleColor = if (highlighted) palette.onPrimaryContainer.copy(alpha = 0.80f) else palette.textSecondary
     val valueColor = if (highlighted) palette.onPrimaryContainer else palette.textPrimary
     val subColor = if (highlighted) palette.onPrimaryContainer.copy(alpha = 0.72f) else palette.textMuted
     val iconTint = if (highlighted) palette.onPrimaryContainer else palette.primary
 
-    ExpressiveSurface(
+    SubtleGlassTile(
+        backdropState = backdropState,
         shape = RoundedCornerShape(22.dp),
-        containerColor = bg,
+        highlighted = highlighted,
         modifier = modifier
     ) {
         Column(
@@ -911,11 +956,15 @@ private fun PlaybackStatTile(
 }
 
 @Composable
-private fun TopFavoriteArtistHeroCard(artist: FavoriteArtistStat) {
+private fun TopFavoriteArtistHeroCard(
+    artist: FavoriteArtistStat,
+    backdropState: LiquidGlassBackdropState
+) {
     val palette = LocalEvergreenColors.current
-    ExpressiveSurface(
+    SubtleGlassTile(
+        backdropState = backdropState,
         shape = RoundedCornerShape(24.dp),
-        containerColor = palette.primaryContainer,
+        highlighted = true,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -980,4 +1029,71 @@ private fun TopFavoriteArtistHeroCard(artist: FavoriteArtistStat) {
             }
         }
     }
+}
+
+/**
+ * Understated, slightly Liquid Glass card surface for Profile tiles (light frost, gentle bend,
+ * subtle monochrome border — NOT full heavy refraction).
+ */
+@Composable
+private fun SubtleGlassTile(
+    backdropState: LiquidGlassBackdropState,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    val palette = LocalEvergreenColors.current
+    val glass = LocalGlassSettings.current
+    val useAgsl = backdropState.isSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val tintBase = if (highlighted) {
+        palette.primaryContainer
+    } else if (palette.isDark) {
+        Color(0xFF161616)
+    } else {
+        Color(0xFFEEEEEE)
+    }
+    val tintAlpha = if (highlighted) {
+        if (palette.isDark) 0.76f else 0.88f
+    } else {
+        (glass.tintAlpha * 1.48f).coerceIn(0.56f, 0.82f)
+    }
+    val borderColor = if (highlighted) {
+        palette.primary.copy(alpha = if (palette.isDark) 0.24f else 0.14f)
+    } else if (palette.isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        Color(0xFF141414).copy(alpha = 0.09f)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .let { m ->
+                if (useAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    m.liquidGlassAgslBackdrop(
+                        backdropState = backdropState,
+                        blurDp = (glass.blurDp * 0.48f).coerceIn(3f, 14f).dp,
+                        tintColor = tintBase,
+                        tintAlpha = tintAlpha,
+                        noiseFactor = glass.noiseFactor * 0.55f,
+                        refraction = (glass.refraction * 0.22f).coerceIn(0f, 0.22f),
+                        isDark = palette.isDark,
+                        cornerRadiusCapDp = 26.dp,
+                        blurMultiplier = 0.12f
+                    )
+                } else {
+                    m.background(tintBase.copy(alpha = tintAlpha))
+                }
+            }
+            .border(0.75.dp, borderColor, shape)
+            .let { m ->
+                if (onClick != null || onLongClick != null) {
+                    m.expressiveTouchReactive(onLongClick = onLongClick, onClick = { onClick?.invoke() })
+                } else m
+            },
+        content = content
+    )
 }

@@ -251,7 +251,7 @@ fun OnboardingScreen(
                                     shape = RoundedCornerShape(24.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = palette.evergreenBrand,
-                                        contentColor = Color(0xFFF0FDF4),
+                                        contentColor = palette.onPrimaryContainer,
                                         disabledContainerColor = palette.surfaceHigh
                                     ),
                                     modifier = Modifier
@@ -382,7 +382,7 @@ fun OnboardingScreen(
                             shape = RoundedCornerShape(24.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.evergreenBrand,
-                                contentColor = Color(0xFFF0FDF4),
+                                contentColor = palette.onPrimaryContainer,
                                 disabledContainerColor = palette.surfaceHigh
                             ),
                             modifier = Modifier
@@ -481,7 +481,7 @@ fun OnboardingScreen(
                             shape = RoundedCornerShape(24.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.evergreenBrand,
-                                contentColor = Color(0xFFF0FDF4)
+                                contentColor = palette.onPrimaryContainer
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()

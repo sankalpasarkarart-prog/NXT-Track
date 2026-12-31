@@ -29,10 +29,8 @@ import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -60,6 +58,8 @@ import androidx.core.content.ContextCompat
 import com.purpleglass.music.audio.AudioOutputManager
 import com.purpleglass.music.audio.AudioOutputOption
 import com.purpleglass.music.audio.OutputDeviceKind
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
+import com.purpleglass.music.ui.theme.LiquidGlassSheetOverlay
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
@@ -76,13 +76,13 @@ fun outputDeviceIcon(kind: OutputDeviceKind): ImageVector {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OutputDeviceSheet(
     audioOutputManager: AudioOutputManager,
     speakerKillSwitchEnabled: Boolean = false,
     onKillSwitchBlocked: () -> Unit = {},
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
@@ -125,23 +125,18 @@ fun OutputDeviceSheet(
         sliderFloat = updated.toFloat()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.52f,
+        frostMultiplier = 1.42f,
+        maxHeightDp = 520.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -168,14 +163,23 @@ fun OutputDeviceSheet(
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = palette.textSecondary)
                 }
             }
-
+        }
+    ) { dismissAnimated ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 4.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             // Live Playback Volume Control Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(palette.surface)
-                    .border(0.7.dp, palette.outline, RoundedCornerShape(22.dp))
+                    .background(palette.surface.copy(alpha = if (palette.isDark) 0.56f else 0.64f))
+                    .border(0.7.dp, palette.outline.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 val volPct = ((sliderFloat / maxVolume.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
@@ -241,20 +245,23 @@ fun OutputDeviceSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp))
-                        .background(if (selected) palette.primaryContainer else palette.surface)
+                        .background(
+                            if (selected) palette.primaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+                            else palette.surface.copy(alpha = if (palette.isDark) 0.54f else 0.62f)
+                        )
                         .border(
                             width = if (selected) 1.dp else 0.7.dp,
-                            color = if (selected) palette.primary else palette.outline,
+                            color = if (selected) palette.primary else palette.outline.copy(alpha = 0.7f),
                             shape = RoundedCornerShape(20.dp)
                         )
                         .expressiveTouchReactive {
                             Haptics.tick(context, view, strong = true)
                             if (blockedByKillSwitch) {
-                                onDismiss()
+                                dismissAnimated()
                                 onKillSwitchBlocked()
                             } else {
                                 audioOutputManager.selectOutput(option)
-                                onDismiss()
+                                dismissAnimated()
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 13.dp),

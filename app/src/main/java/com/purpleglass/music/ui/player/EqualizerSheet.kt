@@ -66,17 +66,20 @@ import androidx.compose.ui.unit.sp
 import com.purpleglass.music.audio.AudioEffectsManager
 import com.purpleglass.music.audio.EqBandUi
 import com.purpleglass.music.ui.theme.ExpressiveSurface
+import com.purpleglass.music.ui.theme.IosLiquidGlassSwitch
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
+import com.purpleglass.music.ui.theme.LiquidGlassSheetOverlay
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
 import com.purpleglass.music.util.Haptics
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EqualizerSheet(
     audioEffectsManager: AudioEffectsManager,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
@@ -89,22 +92,19 @@ fun EqualizerSheet(
     val virtualizer by audioEffectsManager.virtualizer.collectAsState()
     val loudnessMb by audioEffectsManager.loudnessMb.collectAsState()
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.44f,
+        frostMultiplier = 1.48f,
+        maxHeightDp = 640.dp
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp)
+                .padding(top = 6.dp, bottom = 24.dp)
         ) {
             // Top Header + Reset + Master Switch
             Row(
@@ -162,18 +162,11 @@ fun EqualizerSheet(
                         tint = palette.textSecondary
                     )
                 }
-                Switch(
+                IosLiquidGlassSwitch(
                     checked = enabled,
                     onCheckedChange = {
-                        Haptics.tick(context, view, strong = true)
                         audioEffectsManager.setEnabled(it)
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = palette.onPrimary,
-                        checkedTrackColor = palette.primary,
-                        uncheckedThumbColor = palette.textSecondary,
-                        uncheckedTrackColor = palette.surfaceHighest
-                    )
+                    }
                 )
             }
 

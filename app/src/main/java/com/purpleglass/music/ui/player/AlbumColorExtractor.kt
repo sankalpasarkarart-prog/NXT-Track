@@ -124,7 +124,7 @@ object AlbumColorExtractor {
         return AlbumArtPalette(
             spotPrimary = fallbackPrimary,
             spotSecondary = fallbackPrimary.copy(alpha = 0.72f),
-            spotTertiary = if (isDarkTheme) Color(0xFF4CC990) else Color(0xFF3E8E63),
+            spotTertiary = if (isDarkTheme) Color(0xFFCCCCCC) else Color(0xFF4A4A4A),
             pageBase = fallbackBackground
         )
     }
@@ -319,7 +319,7 @@ object AlbumColorExtractor {
         fallbackBackground: Color
     ): Color {
         val targetWeight = if (isDarkTheme) 0.24f else 0.16f
-        val base = if (isDarkTheme) Color(0xFF070908) else fallbackBackground
+        val base = if (isDarkTheme) Color(0xFF0A0A0A) else fallbackBackground
         val mix = androidx.compose.ui.graphics.lerp(mean, accent, 0.55f)
         return androidx.compose.ui.graphics.lerp(base, mix, targetWeight)
     }

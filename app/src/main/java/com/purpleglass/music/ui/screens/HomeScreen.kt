@@ -1,7 +1,9 @@
 package com.purpleglass.music.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.EaseInOutCubic
@@ -19,6 +21,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,25 +63,35 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -98,12 +111,20 @@ import com.purpleglass.music.ui.components.ArtworkImage
 import com.purpleglass.music.ui.components.ProfileAvatarButton
 import com.purpleglass.music.ui.components.SongRowItem
 import com.purpleglass.music.ui.theme.ExpressiveSurface
+import com.purpleglass.music.ui.theme.InteractiveLiquidGlassButton
+import com.purpleglass.music.ui.theme.InteractiveLiquidGlassPanel
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
+import com.purpleglass.music.ui.theme.LocalGlassSettings
+import com.purpleglass.music.ui.theme.NxtSpacing
 import com.purpleglass.music.ui.theme.RubberBandContainer
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.ScrollRevealItem
 import com.purpleglass.music.ui.theme.SfProFontFamily
+import com.purpleglass.music.ui.theme.dissolvingTopEdgeBlur
 import com.purpleglass.music.ui.theme.expressiveTouchReactive
+import com.purpleglass.music.ui.theme.liquidGlassAgslBackdrop
+import com.purpleglass.music.ui.theme.liquidGlassBackdropSource
 import com.purpleglass.music.util.Haptics
 import kotlinx.coroutines.delay
 
@@ -180,10 +201,10 @@ fun HomeScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
-        val sidePad = if (isWide) 28.dp else 18.dp
+        val sidePad = if (isWide) 32.dp else NxtSpacing.screenMargin
         val shelfSpacing = 14.dp
-        // Spacious 2-cards-visible horizontal shelf with subtle peek of the 3rd card
-        val cardWidth = if (isWide) 174.dp else 158.dp
+        // Refined ~87% card sizing for elegant golden-ratio breathing room
+        val cardWidth = if (isWide) 152.dp else 138.dp
 
         val viewMode = when {
             selectedRemotePlaylist != null -> 2
@@ -194,7 +215,7 @@ fun HomeScreen(
         AnimatedContent(
             targetState = viewMode,
             transitionSpec = {
-                if (targetState > initialState) {
+                val tx = if (targetState > initialState) {
                     (fadeIn(tween(240, easing = EaseOutCubic)) +
                         slideInHorizontally(tween(240, easing = EaseOutCubic)) { it / 10 }) togetherWith
                         (fadeOut(tween(180, easing = EaseInOutCubic)) +
@@ -205,6 +226,7 @@ fun HomeScreen(
                         (fadeOut(tween(180, easing = EaseInOutCubic)) +
                             slideOutHorizontally(tween(180, easing = EaseInOutCubic)) { it / 10 })
                 }
+                tx.using(SizeTransform(clip = false))
             },
             label = "homeDetailNav"
         ) { mode ->
@@ -242,258 +264,130 @@ fun HomeScreen(
                 }
 
                 else -> {
-                RubberBandContainer {
-                    LazyColumn(
-                        state = homeListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(dismissKeyboardOnScroll),
-                        contentPadding = PaddingValues(
-                            top = 18.dp,
-                            bottom = bottomPadding,
-                            start = sidePad,
-                            end = sidePad
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // Stage 1 -> 2 -> 3: Greeting, Name, Motivational Sentence + Incognito Toggle
-                        item {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top
+                    val density = LocalDensity.current
+                    val glass = LocalGlassSettings.current
+                    val homeScrollBackdropState = remember { LiquidGlassBackdropState() }
+                    val rubberBandPullPx = remember { mutableFloatStateOf(0f) }
+                    val padTopPx = with(density) { 22.dp.toPx() }
+                    val itemSpacingPx = with(density) { 16.dp.toPx() }
+                    val settledSearchTopPx = with(density) { 12.dp.toPx() }
+                    val searchBarHeightDp = 54.dp
+                    var headerHeightPx by remember { mutableFloatStateOf(with(density) { 104.dp.toPx() }) }
+                    var isSearchFocused by remember { mutableStateOf(false) }
+                    var isIncognitoInteracting by remember { mutableStateOf(false) }
+                    var isReloadInteracting by remember { mutableStateOf(false) }
+                    val isTopActionInteracting = isIncognitoInteracting || isReloadInteracting
+
+                    val restSearchTopPx = padTopPx + headerHeightPx + itemSpacingPx
+                    val collapseDistPx = (restSearchTopPx - settledSearchTopPx).coerceAtLeast(1f)
+                    val scrollPx by remember {
+                        derivedStateOf {
+                            if (homeListState.firstVisibleItemIndex == 0) {
+                                homeListState.firstVisibleItemScrollOffset.toFloat()
+                            } else {
+                                10_000f
+                            }
+                        }
+                    }
+                    val showTopActions by remember(collapseDistPx) {
+                        derivedStateOf { isTopActionInteracting || scrollPx < collapseDistPx * 0.92f }
+                    }
+                    val isSearchPinned by remember(collapseDistPx) {
+                        derivedStateOf { scrollPx >= collapseDistPx * 0.85f }
+                    }
+                    val homeSearchBlurAlpha by remember(collapseDistPx) {
+                        derivedStateOf { (scrollPx / collapseDistPx.coerceAtLeast(1f)).coerceIn(0f, 1f) }
+                    }
+                    val reservedActionsEndPad by animateDpAsState(
+                        targetValue = if (incognitoMode) 194.dp else 138.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 340f),
+                        label = "homeHeaderReserve"
+                    )
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Layer 1: Scrollable Home feed recorded into acyclic homeScrollBackdropState
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .liquidGlassBackdropSource(homeScrollBackdropState, palette.background)
+                        ) {
+                            RubberBandContainer(pullOffsetState = rubberBandPullPx) {
+                                LazyColumn(
+                                    state = homeListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(dismissKeyboardOnScroll),
+                                    contentPadding = PaddingValues(
+                                        top = 22.dp,
+                                        bottom = bottomPadding,
+                                        start = sidePad,
+                                        end = sidePad
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        SequencedElement(visible = introStage >= 1) {
-                                            Text(
-                                                text = "$greeting,",
-                                                color = palette.textSecondary,
-                                                fontFamily = SatoshiFontFamily,
-                                                fontSize = 17.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = (-0.2).sp
-                                            )
-                                        }
-                                        SequencedElement(visible = introStage >= 2) {
-                                            Text(
-                                                text = userName,
-                                                color = palette.textPrimary,
-                                                fontFamily = SatoshiFontFamily,
-                                                fontSize = 32.sp,
-                                                fontWeight = FontWeight.Black,
-                                                letterSpacing = (-0.6).sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-
-                                    SequencedElement(visible = introStage >= 2) {
-                                        val morphSpring = spring<androidx.compose.ui.unit.Dp>(
-                                            dampingRatio = 0.72f,
-                                            stiffness = 340f
-                                        )
-                                        val incognitoCorner by animateDpAsState(
-                                            targetValue = if (incognitoMode) 22.dp else 13.dp,
-                                            animationSpec = morphSpring,
-                                            label = "incognitoCorner"
-                                        )
-                                        val incognitoPadHorizontal by animateDpAsState(
-                                            targetValue = if (incognitoMode) 14.dp else 10.dp,
-                                            animationSpec = morphSpring,
-                                            label = "incognitoPadH"
-                                        )
-                                        val incognitoContainerColor by animateColorAsState(
-                                            targetValue = if (incognitoMode) palette.primaryContainer else palette.surface,
-                                            animationSpec = tween(260, easing = EaseInOutCubic),
-                                            label = "incognitoBg"
-                                        )
-                                        val incognitoContentColor by animateColorAsState(
-                                            targetValue = if (incognitoMode) palette.onPrimaryContainer else palette.textSecondary,
-                                            animationSpec = tween(240, easing = EaseInOutCubic),
-                                            label = "incognitoTint"
-                                        )
-                                        val incognitoIconScale by animateFloatAsState(
-                                            targetValue = if (incognitoMode) 1.07f else 1.0f,
-                                            animationSpec = spring(dampingRatio = 0.62f, stiffness = 400f),
-                                            label = "incognitoIconScale"
-                                        )
-
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                    // Stage 1 -> 2 -> 3: Greeting, Name, Motivational Sentence
+                                    item {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onSizeChanged {
+                                                    if (it.height > 0) headerHeightPx = it.height.toFloat()
+                                                }
                                         ) {
-                                            ExpressiveSurface(
-                                                shape = RoundedCornerShape(incognitoCorner),
-                                                containerColor = incognitoContainerColor,
-                                                onClick = {
-                                                    Haptics.tick(context, view, strong = true)
-                                                    onToggleIncognito(!incognitoMode)
-                                                }
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(end = reservedActionsEndPad)
                                             ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .animateContentSize(
-                                                            animationSpec = spring(
-                                                                dampingRatio = 0.74f,
-                                                                stiffness = 340f
-                                                            )
-                                                        )
-                                                        .padding(
-                                                            horizontal = incognitoPadHorizontal,
-                                                            vertical = 10.dp
-                                                        ),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        painter = painterResource(id = R.drawable.ic_incognito),
-                                                        contentDescription = "Incognito Mode",
-                                                        tint = incognitoContentColor,
-                                                        modifier = Modifier
-                                                            .size(19.dp)
-                                                            .graphicsLayer {
-                                                                scaleX = incognitoIconScale
-                                                                scaleY = incognitoIconScale
-                                                            }
+                                                SequencedElement(visible = introStage >= 1) {
+                                                    Text(
+                                                        text = "$greeting,",
+                                                        color = palette.textSecondary,
+                                                        fontFamily = SatoshiFontFamily,
+                                                        fontSize = 17.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = (-0.2).sp
                                                     )
-                                                    AnimatedVisibility(
-                                                        visible = incognitoMode,
-                                                        enter = expandHorizontally(
-                                                            animationSpec = spring(
-                                                                dampingRatio = 0.74f,
-                                                                stiffness = 340f
-                                                            ),
-                                                            expandFrom = Alignment.Start
-                                                        ) + fadeIn(tween(220, delayMillis = 50)),
-                                                        exit = shrinkHorizontally(
-                                                            animationSpec = spring(
-                                                                dampingRatio = 0.86f,
-                                                                stiffness = 380f
-                                                            ),
-                                                            shrinkTowards = Alignment.Start
-                                                        ) + fadeOut(tween(140))
-                                                    ) {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Spacer(modifier = Modifier.width(6.dp))
-                                                            Text(
-                                                                text = "Incognito",
-                                                                color = incognitoContentColor,
-                                                                fontFamily = SfProFontFamily,
-                                                                fontSize = 12.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1
-                                                            )
-                                                        }
-                                                    }
                                                 }
-                                            }
-
-                                            ExpressiveSurface(
-                                                shape = RoundedCornerShape(18.dp),
-                                                containerColor = palette.surface,
-                                                onClick = onRefreshRecommendations
-                                            ) {
-                                                Box(modifier = Modifier.padding(9.5.dp)) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Refresh,
-                                                        contentDescription = "Refresh",
-                                                        tint = palette.primary,
-                                                        modifier = Modifier.size(20.dp)
+                                                SequencedElement(visible = introStage >= 2) {
+                                                    Text(
+                                                        text = userName,
+                                                        color = palette.textPrimary,
+                                                        fontFamily = SatoshiFontFamily,
+                                                        fontSize = 32.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        letterSpacing = (-0.6).sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
 
-                                            ProfileAvatarButton(
-                                                profileImagePath = profileImagePath,
-                                                userName = userName,
-                                                onClick = onOpenProfile,
-                                                size = 39.dp
-                                            )
-                                        }
-                                    }
-                                }
+                                            Spacer(modifier = Modifier.height(6.dp))
 
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                SequencedElement(visible = introStage >= 3) {
-                                    Text(
-                                        text = openingSentence,
-                                        color = palette.primary,
-                                        fontFamily = SatoshiFontFamily,
-                                        fontStyle = FontStyle.Italic,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 15.sp
-                                    )
-                                }
-                            }
-                        }
-
-                        // Stage 4: Search Bar
-                        item {
-                            SequencedElement(visible = introStage >= 4) {
-                                ExpressiveSurface(
-                                    shape = RoundedCornerShape(28.dp),
-                                    containerColor = palette.surfaceHigh,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = "Search",
-                                            tint = palette.primary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            if (searchQuery.isEmpty()) {
+                                            SequencedElement(visible = introStage >= 3) {
                                                 Text(
-                                                    text = "Search songs, artists, or playlists...",
-                                                    color = palette.textMuted,
-                                                    fontFamily = SfProFontFamily,
-                                                    fontSize = 14.5.sp
-                                                )
-                                            }
-                                            BasicTextField(
-                                                value = searchQuery,
-                                                onValueChange = onSearchQueryChange,
-                                                singleLine = true,
-                                                textStyle = TextStyle(
-                                                    color = palette.textPrimary,
-                                                    fontFamily = SfProFontFamily,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                ),
-                                                cursorBrush = SolidColor(palette.primary),
-                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                        AnimatedVisibility(visible = searchQuery.isNotEmpty()) {
-                                            IconButton(
-                                                onClick = onClearSearch,
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Clear",
-                                                    tint = palette.textSecondary,
-                                                    modifier = Modifier.size(18.dp)
+                                                    text = openingSentence,
+                                                    color = palette.primary,
+                                                    fontFamily = SatoshiFontFamily,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 15.sp
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
 
-                        // Stage 5: Content (Search Results OR Recently Played + Recommendations)
+                                    // Stage 4 slot: reserves resting space for the sticky floating Liquid Glass Search Bar
+                                    item {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(searchBarHeightDp)
+                                        )
+                                    }
+
+                                    // Stage 5: Content (Search Results OR Recently Played + Recommendations)
                         if (introStage >= 5) {
                             if (searchQuery.isNotBlank()) {
                                 if (searchSuggestions.querySuggestions.isNotEmpty()) {
@@ -803,7 +697,310 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
+                        }
+
+                        // Layer 2: Soft fading blurry background behind the sticky Search Bar as Home scrolls
+                        // (matches Charts pinned header fade — NO hard bottom edge, pure GPU alpha fade!)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .zIndex(1f)
+                                .fillMaxWidth()
+                                .height(with(density) { settledSearchTopPx.toDp() } + searchBarHeightDp + 34.dp)
+                                .dissolvingTopEdgeBlur(
+                                    backdropState = homeScrollBackdropState,
+                                    tintColor = palette.background,
+                                    blurDp = glass.blurDp.coerceIn(10f, 28f).dp,
+                                    isDark = palette.isDark,
+                                    fadeStartFrac = 0.56f,
+                                    tintMaxAlpha = if (palette.isDark) 0.76f else 0.72f,
+                                    scrollRevealAlpha = homeSearchBlurAlpha
+                                )
+                        )
+
+                        // Layer 3: Sticky Floating Liquid Glass Search Bar
+                        // Controlled by the EXACT same Settings sliders as the Navigation Bar;
+                        // follows rubber-band pull-down 1:1 and settles cleanly near the top edge!
+                        val searchShape = RoundedCornerShape(28.dp)
+                        val searchGlassTint = if (palette.isDark) Color(0xFF141414) else Color(0xFFEBEBEB)
+                        val searchTintAlpha = (if (palette.isDark) glass.tintAlpha else glass.tintAlpha * 0.92f).coerceIn(0.08f, 0.94f)
+                        val searchEdgeColor = if (isSearchFocused) {
+                            palette.primary.copy(alpha = 0.56f)
+                        } else if (palette.isDark) {
+                            Color.White.copy(alpha = 0.12f + glass.refraction * 0.14f)
+                        } else {
+                            Color(0xFF141414).copy(alpha = 0.09f + glass.refraction * 0.12f)
+                        }
+                        val useSearchAgsl = homeScrollBackdropState.isSupported &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .zIndex(2f)
+                                .fillMaxWidth()
+                                .padding(horizontal = sidePad)
+                                .graphicsLayer {
+                                    translationY = (restSearchTopPx - scrollPx).coerceAtLeast(settledSearchTopPx) +
+                                        rubberBandPullPx.floatValue
+                                }
+                        ) {
+                            SequencedElement(visible = introStage >= 4) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(searchBarHeightDp)
+                                        .shadow(
+                                            elevation = if (isSearchPinned) {
+                                                if (palette.isDark) 10.dp else 4.dp
+                                            } else {
+                                                if (palette.isDark) 4.dp else 1.dp
+                                            },
+                                            shape = searchShape,
+                                            ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.08f),
+                                            spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.08f)
+                                        )
+                                        .clip(searchShape)
+                                        .let { m ->
+                                            if (useSearchAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                m.liquidGlassAgslBackdrop(
+                                                    backdropState = homeScrollBackdropState,
+                                                    blurDp = glass.blurDp.dp,
+                                                    tintColor = searchGlassTint,
+                                                    tintAlpha = searchTintAlpha,
+                                                    noiseFactor = glass.noiseFactor.coerceIn(0f, 0.22f),
+                                                    refraction = glass.refraction.coerceIn(0f, 1f),
+                                                    isDark = palette.isDark,
+                                                    cornerRadiusCapDp = 28.dp,
+                                                    blurMultiplier = 0.16f
+                                                )
+                                            } else {
+                                                m.background(searchGlassTint.copy(alpha = searchTintAlpha.coerceAtLeast(0.72f)))
+                                            }
+                                        }
+                                        .border(
+                                            width = if (isSearchFocused) 1.15.dp else 0.85.dp,
+                                            color = searchEdgeColor,
+                                            shape = searchShape
+                                        ),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = "Search",
+                                            tint = palette.primary,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            if (searchQuery.isEmpty()) {
+                                                Text(
+                                                    text = "Search songs, artists, or playlists...",
+                                                    color = palette.textMuted,
+                                                    fontFamily = SfProFontFamily,
+                                                    fontSize = 14.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = searchQuery,
+                                                onValueChange = onSearchQueryChange,
+                                                singleLine = true,
+                                                textStyle = TextStyle(
+                                                    color = palette.textPrimary,
+                                                    fontFamily = SfProFontFamily,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                cursorBrush = SolidColor(palette.primary),
+                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { isSearchFocused = it.isFocused }
+                                            )
+                                        }
+                                        AnimatedVisibility(visible = searchQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = onClearSearch,
+                                                modifier = Modifier.size(26.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Clear",
+                                                    tint = palette.textSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Layer 4: Floating top-right Interactive Liquid Glass Incognito + Reload + Profile
+                        // Strictly ABOVE Search Bar & blur layer (zIndex 5f) with generous unclipped room
+                        // so pressing, expanding, and dragging NEVER gets sliced by an invisible line!
+                        if (showTopActions) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .zIndex(5f)
+                                    .padding(top = 18.dp, end = sidePad)
+                                    .graphicsLayer {
+                                        translationY = -scrollPx + rubberBandPullPx.floatValue
+                                        alpha = if (isTopActionInteracting) {
+                                            1f
+                                        } else {
+                                            (1f - scrollPx / (collapseDistPx * 0.80f)).coerceIn(0f, 1f)
+                                        }
+                                    }
+                            ) {
+                                SequencedElement(visible = introStage >= 2) {
+                                    val morphSpring = spring<androidx.compose.ui.unit.Dp>(
+                                        dampingRatio = 0.72f,
+                                        stiffness = 340f
+                                    )
+                                    val incognitoCorner by animateDpAsState(
+                                        targetValue = if (incognitoMode) 22.dp else 13.dp,
+                                        animationSpec = morphSpring,
+                                        label = "incognitoCorner"
+                                    )
+                                    val incognitoPadHorizontal by animateDpAsState(
+                                        targetValue = if (incognitoMode) 14.dp else 10.dp,
+                                        animationSpec = morphSpring,
+                                        label = "incognitoPadH"
+                                    )
+                                    val incognitoContentColor by animateColorAsState(
+                                        targetValue = if (incognitoMode) palette.onPrimaryContainer else palette.textSecondary,
+                                        animationSpec = tween(240, easing = EaseInOutCubic),
+                                        label = "incognitoTint"
+                                    )
+                                    val incognitoIconScale by animateFloatAsState(
+                                        targetValue = if (incognitoMode) 1.07f else 1.0f,
+                                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 400f),
+                                        label = "incognitoIconScale"
+                                    )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        InteractiveLiquidGlassPanel(
+                                            backdropState = homeScrollBackdropState,
+                                            shape = RoundedCornerShape(incognitoCorner),
+                                            cornerRadiusCapDp = incognitoCorner,
+                                            tintColorOverride = if (incognitoMode) palette.primaryContainer else null,
+                                            tintAlphaOverride = if (incognitoMode) (if (palette.isDark) 0.56f else 0.62f) else null,
+                                            refractionOverride = maxOf(glass.refraction, 0.72f),
+                                            maxPullDp = 9.dp,
+                                            pressScaleTarget = 1.09f,
+                                            stretchFactorX = 0.12f,
+                                            stretchFactorY = 0.12f,
+                                            onInteractionChanged = { isIncognitoInteracting = it }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        Haptics.tick(context, view, strong = true)
+                                                        onToggleIncognito(!incognitoMode)
+                                                    }
+                                                    .animateContentSize(
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.74f,
+                                                            stiffness = 340f
+                                                        )
+                                                    )
+                                                    .padding(
+                                                        horizontal = incognitoPadHorizontal,
+                                                        vertical = 10.dp
+                                                    ),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(id = R.drawable.ic_incognito),
+                                                    contentDescription = "Incognito Mode",
+                                                    tint = incognitoContentColor,
+                                                    modifier = Modifier
+                                                        .size(19.dp)
+                                                        .graphicsLayer {
+                                                            scaleX = incognitoIconScale
+                                                            scaleY = incognitoIconScale
+                                                        }
+                                                )
+                                                AnimatedVisibility(
+                                                    visible = incognitoMode,
+                                                    enter = expandHorizontally(
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.74f,
+                                                            stiffness = 340f
+                                                        ),
+                                                        expandFrom = Alignment.Start
+                                                    ) + fadeIn(tween(220, delayMillis = 50)),
+                                                    exit = shrinkHorizontally(
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.86f,
+                                                            stiffness = 380f
+                                                        ),
+                                                        shrinkTowards = Alignment.Start
+                                                    ) + fadeOut(tween(140))
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            text = "Incognito",
+                                                            color = incognitoContentColor,
+                                                            fontFamily = SfProFontFamily,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        InteractiveLiquidGlassButton(
+                                            backdropState = homeScrollBackdropState,
+                                            onClick = {
+                                                Haptics.tick(context, view, strong = false)
+                                                onRefreshRecommendations()
+                                            },
+                                            shape = RoundedCornerShape(18.dp),
+                                            cornerRadiusCapDp = 18.dp,
+                                            refractionOverride = maxOf(glass.refraction, 0.72f),
+                                            maxPullDp = 10.dp,
+                                            pressScaleTarget = 1.12f,
+                                            onInteractionChanged = { isReloadInteracting = it },
+                                            modifier = Modifier.size(39.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Refresh",
+                                                tint = palette.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        ProfileAvatarButton(
+                                            profileImagePath = profileImagePath,
+                                            userName = userName,
+                                            onClick = onOpenProfile,
+                                            size = 39.dp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1045,7 +1242,7 @@ private fun RemotePlaylistDetailView(
                                     shape = RoundedCornerShape(18.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = palette.evergreenBrand,
-                                        contentColor = Color(0xFFF0FDF4)
+                                        contentColor = Color.White
                                     ),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
@@ -1104,7 +1301,6 @@ private fun RemotePlaylistTile(
     Column(
         modifier = Modifier
             .width(width)
-            .clip(RoundedCornerShape(18.dp))
             .expressiveTouchReactive(onClick = onClick)
             .padding(2.dp)
     ) {
@@ -1116,23 +1312,15 @@ private fun RemotePlaylistTile(
                     .height(width),
                 cornerRadius = 18.dp
             )
-            Box(
+            LiquidGlassMiniPlayBadge(
+                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                contentDescription = "Open Playlist",
+                size = 32.dp,
+                iconSize = 18.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(palette.evergreenBrand)
-                    .border(1.dp, palette.primary.copy(alpha = 0.6f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                    contentDescription = "Open Playlist",
-                    tint = Color(0xFFD6F5D7),
-                    modifier = Modifier.size(19.dp)
-                )
-            }
+            )
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
@@ -1140,17 +1328,22 @@ private fun RemotePlaylistTile(
             color = palette.textPrimary,
             fontFamily = SatoshiFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
+            fontSize = 13.5.sp,
+            lineHeight = 17.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
         )
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = playlist.author.ifBlank { "Playlist" },
             color = palette.textSecondary,
             fontFamily = SfProFontFamily,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
         )
     }
 }
@@ -1164,10 +1357,10 @@ private fun SectionTitle(title: String) {
         fontFamily = SatoshiFontFamily,
         fontSize = 20.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.3).sp,
+        letterSpacing = (-0.4).sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
     )
 }
 
@@ -1183,15 +1376,15 @@ private fun PixelAlbumTile(
 
     val isCompact = width < 112.dp
     val cornerRad = if (isCompact) 13.dp else 18.dp
-    val badgeSize = if (isCompact) 22.dp else 34.dp
-    val badgeIconSize = if (isCompact) 13.dp else 19.dp
+    val badgeSize = if (isCompact) 22.dp else 32.dp
+    val badgeIconSize = if (isCompact) 13.dp else 18.dp
 
+    // No rounded clip on outer Column so bottom-left artist text & descenders are NEVER cropped!
     Column(
         modifier = Modifier
             .width(width)
-            .clip(RoundedCornerShape(cornerRad))
             .expressiveTouchReactive(onLongClick = onLongClick, onClick = onClick)
-            .padding(1.dp)
+            .padding(vertical = 2.dp)
     ) {
         Box {
             ArtworkImage(
@@ -1201,23 +1394,15 @@ private fun PixelAlbumTile(
                     .height(width),
                 cornerRadius = cornerRad
             )
-            Box(
+            LiquidGlassMiniPlayBadge(
+                icon = Icons.Rounded.PlayArrow,
+                contentDescription = "Play",
+                size = badgeSize,
+                iconSize = badgeIconSize,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(if (isCompact) 5.dp else 8.dp)
-                    .size(badgeSize)
-                    .clip(CircleShape)
-                    .background(palette.evergreenBrand.copy(alpha = 0.92f))
-                    .border(0.8.dp, palette.primary.copy(alpha = 0.6f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Play",
-                    tint = Color(0xFFD6F5D7),
-                    modifier = Modifier.size(badgeIconSize)
-                )
-            }
+                    .padding(if (isCompact) 5.dp else 7.dp)
+            )
         }
         Spacer(modifier = Modifier.height(if (isCompact) 5.dp else 8.dp))
         Text(
@@ -1225,18 +1410,63 @@ private fun PixelAlbumTile(
             color = if (isPlaying) palette.primary else palette.textPrimary,
             fontFamily = SatoshiFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = if (isCompact) 11.5.sp else 14.sp,
-            lineHeight = if (isCompact) 13.5.sp else 17.sp,
+            fontSize = if (isCompact) 11.5.sp else 13.5.sp,
+            lineHeight = if (isCompact) 14.5.sp else 17.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
         )
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = song.artist,
             color = palette.textSecondary,
             fontFamily = SfProFontFamily,
-            fontSize = if (isCompact) 10.sp else 12.sp,
+            fontSize = if (isCompact) 10.sp else 11.5.sp,
+            lineHeight = if (isCompact) 13.sp else 15.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
+        )
+    }
+}
+
+/**
+ * Lightweight monochrome Liquid Glass play badge for scrolling album/playlist tiles.
+ * Renders frosted specular meniscus sheen + thin crystalline rim at 120fps with zero green.
+ */
+@Composable
+private fun LiquidGlassMiniPlayBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalGlassSettings.current
+    val baseAlpha = (0.28f + glass.tintAlpha * 0.34f).coerceIn(0.30f, 0.62f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(4.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = Color.Black.copy(alpha = 0.28f))
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = baseAlpha))
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = 0.36f),
+                        0.45f to Color.White.copy(alpha = 0.06f),
+                        1.0f to Color.White.copy(alpha = 0.16f)
+                    )
+                )
+            }
+            .border(0.9.dp, Color.White.copy(alpha = 0.42f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(iconSize)
         )
     }
 }

@@ -44,13 +44,14 @@ class PurpleGlassApp : Application() {
         instance = this
 
         val cacheFolder = File(cacheDir, "exo_audio_cache").apply { mkdirs() }
-        val evictor = LeastRecentlyUsedCacheEvictor(250L * 1024L * 1024L)
+        // 512 MB disk audio cache holds ~100+ full songs for uninterrupted travel/poor-network listening
+        val evictor = LeastRecentlyUsedCacheEvictor(512L * 1024L * 1024L)
         val dbProvider = StandaloneDatabaseProvider(this)
         mediaCache = SimpleCache(cacheFolder, evictor, dbProvider)
 
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(18_000)
-            .setReadTimeoutMs(25_000)
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(30_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
             .setDefaultRequestProperties(

@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutCubic
 import androidx.compose.animation.core.spring
@@ -114,6 +115,7 @@ import com.purpleglass.music.ui.theme.LocalLiquidBackdrop
 import com.purpleglass.music.ui.theme.NextTrackTheme
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
+import com.purpleglass.music.ui.theme.dissolvingStatusBarBlur
 import com.purpleglass.music.ui.theme.frostedGlassSurface
 import com.purpleglass.music.ui.theme.liquidGlassBackdropSource
 import dev.chrisbanes.haze.HazeDefaults
@@ -310,6 +312,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (viewModel.playerController.consumePendingShutdown()) {
+            finishAndRemoveTask()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         viewModel.playerController.persistPlaybackState()
@@ -474,8 +483,19 @@ private fun NxtTrackMainApp(
     }
 
     // Proper Back Navigation Stack:
-    // Lyrics -> Expanded Player -> Profile -> Home Artist/Playlist -> Home Search -> Previous Tab -> Exit only at Home root
-    val canHandleBack = isLyricsOpen ||
+    // Topmost Sheet/Dialog -> Lyrics -> Expanded Player -> Profile -> Home Artist/Playlist -> Home Search -> Previous Tab -> Exit only at Home root
+    val hasAnySheetOpen = playlistPickerSong != null ||
+        downloadModeSong != null ||
+        ringtoneState.song != null ||
+        showEqualizerSheet ||
+        showOutputSheet ||
+        showGlobalQueueSheet ||
+        showGlobalTimerSheet ||
+        showMiniQuickMenu ||
+        sheetSong != null
+
+    val canHandleBack = hasAnySheetOpen ||
+        isLyricsOpen ||
         isPlayerExpanded ||
         isProfileOpen ||
         (selectedTab == NavTab.HOME && (selectedArtist != null || selectedRemotePlaylist != null || searchQuery.isNotBlank())) ||
@@ -483,6 +503,15 @@ private fun NxtTrackMainApp(
 
     BackHandler(enabled = canHandleBack) {
         when {
+            playlistPickerSong != null -> playlistPickerSong = null
+            downloadModeSong != null -> downloadModeSong = null
+            ringtoneState.song != null -> viewModel.closeRingtoneMaker()
+            showEqualizerSheet -> showEqualizerSheet = false
+            showOutputSheet -> showOutputSheet = false
+            showGlobalQueueSheet -> showGlobalQueueSheet = false
+            showGlobalTimerSheet -> showGlobalTimerSheet = false
+            showMiniQuickMenu -> showMiniQuickMenu = false
+            sheetSong != null -> sheetSong = null
             isLyricsOpen -> isLyricsOpen = false
             isPlayerExpanded -> isPlayerExpanded = false
             isProfileOpen -> isProfileOpen = false
@@ -501,6 +530,13 @@ private fun NxtTrackMainApp(
     val playerMorphProgress = remember { Animatable(0f) }
     val navHazeState = remember { HazeState() }
     val liquidBackdropState = remember { LiquidGlassBackdropState() }
+    val playerAuraBackdropState = remember { LiquidGlassBackdropState() }
+    val playerSheetBackdropState = remember { LiquidGlassBackdropState() }
+    val activeSheetBackdrop = if (isPlayerExpanded && currentSong != null) {
+        playerSheetBackdropState
+    } else {
+        liquidBackdropState
+    }
 
     CompositionLocalProvider(
         LocalGlassSettings provides GlassStyleSettings(
@@ -536,8 +572,9 @@ private fun NxtTrackMainApp(
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
-                    fadeIn(tween(240, easing = EaseInOutCubic)) togetherWith
-                        fadeOut(tween(160, easing = EaseInOutCubic))
+                    (fadeIn(tween(240, easing = EaseInOutCubic)) togetherWith
+                        fadeOut(tween(160, easing = EaseInOutCubic)))
+                        .using(SizeTransform(clip = false))
                 },
                 label = "tabTransition"
             ) { tab ->
@@ -714,32 +751,22 @@ private fun NxtTrackMainApp(
             }
         }
 
-        // Top status-bar frosted glass blur overlay so scrolling lists blur cleanly at the top edge too
+        // Subtle status bar dissolve (tight 8.dp feather so it NEVER overlaps or slices top buttons!)
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .windowInsetsTopHeight(WindowInsets.statusBars)
-                .let { m ->
-                    if (liquidBackdropState.isSupported) {
-                        m.frostedGlassSurface(
-                            shape = androidx.compose.ui.graphics.RectangleShape,
-                            hazeState = navHazeState,
-                            blurRadius = (glassBlurDp * 0.85f).coerceIn(0f, 38f).dp,
-                            refractionOverride = 0f,
-                            drawBorder = false
-                        )
-                    } else {
-                        m.hazeChild(
-                            state = navHazeState,
-                            style = HazeStyle(
-                                tint = palette.background.copy(alpha = glassTintAlpha.coerceIn(0.18f, 0.90f)),
-                                blurRadius = (glassBlurDp * 0.85f).coerceIn(4f, 38f).dp,
-                                noiseFactor = glassNoiseFactor.coerceIn(0f, 0.22f)
-                            )
-                        )
+                .height(
+                    with(androidx.compose.ui.platform.LocalDensity.current) {
+                        WindowInsets.statusBars.getTop(this).toDp() + 8.dp
                     }
-                }
+                )
+                .dissolvingStatusBarBlur(
+                    backdropState = liquidBackdropState,
+                    tintColor = palette.background,
+                    blurDp = glassBlurDp.coerceIn(6f, 28f).dp,
+                    isDark = palette.isDark
+                )
         )
 
         // Material 3 Floating Dock (Mini Player + 4-Tab Pixel Nav Bar)
@@ -856,136 +883,148 @@ private fun NxtTrackMainApp(
             morphProgress = playerMorphProgress,
             rootBounds = rootBounds,
             miniBarBounds = miniBarBounds,
-            miniArtBounds = miniArtBounds
+            miniArtBounds = miniArtBounds,
+            playerAuraBackdropState = playerAuraBackdropState,
+            playerSheetBackdropState = playerSheetBackdropState
         )
-    }
-    }
 
-    sheetSong?.let { target ->
-        val plId = sheetPlaylistId
-        SongOptionsSheet(
-            song = target,
-            onDismiss = { sheetSong = null },
-            onPlayNext = { viewModel.playNext(target) },
-            onAddToQueue = { viewModel.addToQueue(target) },
-            onToggleLike = { viewModel.toggleLike(target) },
-            onAddToPlaylist = { playlistPickerSong = target },
-            onDownloadOrDelete = {
-                if (target.isDownloaded) viewModel.removeDownload(target) else viewModel.downloadSong(target)
-            },
-            onDownloadLocallyMp3 = { viewModel.downloadLocallyAsMp3(target) },
-            onCreateRingtone = { viewModel.openRingtoneMaker(target) },
-            onShareSong = { viewModel.shareSong(target) },
-            onOpenOriginalSource = { viewModel.openOriginalSource(target) },
-            onHideSong = { viewModel.hideSong(target) },
-            onBlacklistSong = { viewModel.blacklistSong(target) },
-            extraRemoveFromPlaylistLabel = if (plId != null) "Remove from this Playlist" else null,
-            onRemoveFromPlaylist = if (plId != null) {
-                { viewModel.removeSongFromPlaylist(plId, target.id) }
-            } else null
-        )
-    }
-
-    downloadModeSong?.let { target ->
-        DownloadModeSheet(
-            song = target,
-            onDismiss = { downloadModeSong = null },
-            onDownloadOffline = { viewModel.downloadSong(target) },
-            onRemoveOffline = { viewModel.removeDownload(target) },
-            onDownloadLocallyMp3 = { viewModel.downloadLocallyAsMp3(target) }
-        )
-    }
-
-    if (showEqualizerSheet) {
-        EqualizerSheet(
-            audioEffectsManager = viewModel.audioEffectsManager,
-            onDismiss = { showEqualizerSheet = false }
-        )
-    }
-
-    if (showOutputSheet) {
-        OutputDeviceSheet(
-            audioOutputManager = viewModel.audioOutputManager,
-            speakerKillSwitchEnabled = speakerKillSwitchEnabled,
-            onKillSwitchBlocked = { showSpeakerKillSwitchPopup = true },
-            onDismiss = { showOutputSheet = false }
-        )
-    }
-
-    if (showMiniQuickMenu) {
-        currentSong?.let { active ->
-            MiniPlayerOptionsSheet(
-                song = active,
-                queueSize = queue.size,
-                activeOutput = activeOutput,
-                eqEnabled = eqEnabled,
-                sleepTimerActive = sleepTimerOption != null,
-                onDismiss = { showMiniQuickMenu = false },
-                onAddToPlaylist = { playlistPickerSong = active },
-                onOpenLyrics = {
-                    isLyricsOpen = true
-                    isPlayerExpanded = true
-                    viewModel.loadLyricsFor(active)
+        // Rendered INSIDE the main Window so SongOptionsSheet gets TRUE real-time AGSL refraction!
+        sheetSong?.let { target ->
+            val plId = sheetPlaylistId
+            SongOptionsSheet(
+                song = target,
+                onDismiss = { sheetSong = null },
+                onPlayNext = { viewModel.playNext(target) },
+                onAddToQueue = { viewModel.addToQueue(target) },
+                onToggleLike = { viewModel.toggleLike(target) },
+                onAddToPlaylist = { playlistPickerSong = target },
+                onDownloadOrDelete = {
+                    if (target.isDownloaded) viewModel.removeDownload(target) else viewModel.downloadSong(target)
                 },
-                onOpenAudioOutput = { showOutputSheet = true },
-                onToggleLike = { viewModel.toggleLike(active) },
-                onOpenDownloadModes = { downloadModeSong = active },
-                onOpenQueue = { showGlobalQueueSheet = true },
-                onOpenEqualizer = { showEqualizerSheet = true },
-                onOpenTimer = { showGlobalTimerSheet = true },
-                onOpenRingtone = { viewModel.openRingtoneMaker(active) },
-                onShareSong = { viewModel.shareSong(active) },
-                onOpenOriginalSource = { viewModel.openOriginalSource(active) }
+                onDownloadLocallyMp3 = { viewModel.downloadLocallyAsMp3(target) },
+                onCreateRingtone = { viewModel.openRingtoneMaker(target) },
+                onShareSong = { viewModel.shareSong(target) },
+                onOpenOriginalSource = { viewModel.openOriginalSource(target) },
+                onHideSong = { viewModel.hideSong(target) },
+                onBlacklistSong = { viewModel.blacklistSong(target) },
+                extraRemoveFromPlaylistLabel = if (plId != null) "Remove from this Playlist" else null,
+                onRemoveFromPlaylist = if (plId != null) {
+                    { viewModel.removeSongFromPlaylist(plId, target.id) }
+                } else null,
+                backdropOverride = liquidBackdropState
+            )
+        }
+
+        downloadModeSong?.let { target ->
+            DownloadModeSheet(
+                song = target,
+                onDismiss = { downloadModeSong = null },
+                onDownloadOffline = { viewModel.downloadSong(target) },
+                onRemoveOffline = { viewModel.removeDownload(target) },
+                onDownloadLocallyMp3 = { viewModel.downloadLocallyAsMp3(target) },
+                backdropOverride = activeSheetBackdrop
+            )
+        }
+
+        if (showEqualizerSheet) {
+            EqualizerSheet(
+                audioEffectsManager = viewModel.audioEffectsManager,
+                onDismiss = { showEqualizerSheet = false },
+                backdropOverride = activeSheetBackdrop
+            )
+        }
+
+        if (showMiniQuickMenu) {
+            currentSong?.let { active ->
+                MiniPlayerOptionsSheet(
+                    song = active,
+                    queueSize = queue.size,
+                    activeOutput = activeOutput,
+                    eqEnabled = eqEnabled,
+                    sleepTimerActive = sleepTimerOption != null,
+                    onDismiss = { showMiniQuickMenu = false },
+                    onAddToPlaylist = { playlistPickerSong = active },
+                    onOpenLyrics = {
+                        isLyricsOpen = true
+                        isPlayerExpanded = true
+                        viewModel.loadLyricsFor(active)
+                    },
+                    onOpenAudioOutput = { showOutputSheet = true },
+                    onToggleLike = { viewModel.toggleLike(active) },
+                    onOpenDownloadModes = { downloadModeSong = active },
+                    onOpenQueue = { showGlobalQueueSheet = true },
+                    onOpenEqualizer = { showEqualizerSheet = true },
+                    onOpenTimer = { showGlobalTimerSheet = true },
+                    onOpenRingtone = { viewModel.openRingtoneMaker(active) },
+                    onShareSong = { viewModel.shareSong(active) },
+                    onOpenOriginalSource = { viewModel.openOriginalSource(active) },
+                    backdropOverride = liquidBackdropState
+                )
+            }
+        }
+
+        if (showGlobalQueueSheet) {
+            QueueBottomSheet(
+                queue = queue,
+                currentIndex = currentIndex,
+                onDismiss = { showGlobalQueueSheet = false },
+                onSelectIndex = { player.playFromQueueIndex(it) },
+                onRemoveIndex = { player.removeFromQueue(it) },
+                onMoveItem = { from, to -> player.moveQueueItem(from, to) },
+                backdropOverride = activeSheetBackdrop
+            )
+        }
+
+        if (showGlobalTimerSheet) {
+            SleepTimerBottomSheet(
+                activeOption = sleepTimerOption,
+                remainingMs = sleepTimerRemainingMs,
+                onSelect = { player.setSleepTimer(it) },
+                onDismiss = { showGlobalTimerSheet = false },
+                backdropOverride = activeSheetBackdrop
+            )
+        }
+
+        playlistPickerSong?.let { target ->
+            PlaylistPickerDialog(
+                playlists = playlists,
+                song = target,
+                onDismiss = { playlistPickerSong = null },
+                onSelectPlaylist = { pl -> viewModel.addSongToPlaylist(pl.id, pl.name, target) },
+                onCreateNewPlaylist = { name -> viewModel.createPlaylist(name, initialSong = target) },
+                backdropOverride = activeSheetBackdrop
+            )
+        }
+
+        if (ringtoneState.song != null) {
+            RingtoneTrimmerSheet(
+                state = ringtoneState,
+                knownDurationMs = if (currentSong?.id == ringtoneState.song?.id) durationMs else 0L,
+                onDismiss = viewModel::closeRingtoneMaker,
+                onPreviewSegment = { s, startMs ->
+                    if (currentSong?.id == s.id) {
+                        player.seekTo(startMs)
+                        if (!isPlaying) player.togglePlayPause()
+                    } else {
+                        viewModel.playSong(s, null)
+                    }
+                },
+                onSaveRingtone = viewModel::createRingtone,
+                onDownloadClipAsMp3 = viewModel::saveClipOrFullLocallyAsMp3,
+                backdropOverride = activeSheetBackdrop
+            )
+        }
+
+        if (showOutputSheet) {
+            OutputDeviceSheet(
+                audioOutputManager = viewModel.audioOutputManager,
+                speakerKillSwitchEnabled = speakerKillSwitchEnabled,
+                onKillSwitchBlocked = { showSpeakerKillSwitchPopup = true },
+                onDismiss = { showOutputSheet = false },
+                backdropOverride = activeSheetBackdrop
             )
         }
     }
-
-    if (showGlobalQueueSheet) {
-        QueueBottomSheet(
-            queue = queue,
-            currentIndex = currentIndex,
-            onDismiss = { showGlobalQueueSheet = false },
-            onSelectIndex = { player.playFromQueueIndex(it) },
-            onRemoveIndex = { player.removeFromQueue(it) },
-            onMoveItem = { from, to -> player.moveQueueItem(from, to) }
-        )
-    }
-
-    if (showGlobalTimerSheet) {
-        SleepTimerBottomSheet(
-            activeOption = sleepTimerOption,
-            remainingMs = sleepTimerRemainingMs,
-            onSelect = { player.setSleepTimer(it) },
-            onDismiss = { showGlobalTimerSheet = false }
-        )
-    }
-
-    playlistPickerSong?.let { target ->
-        PlaylistPickerDialog(
-            playlists = playlists,
-            song = target,
-            onDismiss = { playlistPickerSong = null },
-            onSelectPlaylist = { pl -> viewModel.addSongToPlaylist(pl.id, pl.name, target) },
-            onCreateNewPlaylist = { name -> viewModel.createPlaylist(name, initialSong = target) }
-        )
-    }
-
-    if (ringtoneState.song != null) {
-        RingtoneTrimmerSheet(
-            state = ringtoneState,
-            knownDurationMs = if (currentSong?.id == ringtoneState.song?.id) durationMs else 0L,
-            onDismiss = viewModel::closeRingtoneMaker,
-            onPreviewSegment = { s, startMs ->
-                if (currentSong?.id == s.id) {
-                    player.seekTo(startMs)
-                    if (!isPlaying) player.togglePlayPause()
-                } else {
-                    viewModel.playSong(s, null)
-                }
-            },
-            onSaveRingtone = viewModel::createRingtone,
-            onDownloadClipAsMp3 = viewModel::saveClipOrFullLocallyAsMp3
-        )
     }
 
     if (showSpeakerKillSwitchPopup) {

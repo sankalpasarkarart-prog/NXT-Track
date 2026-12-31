@@ -138,6 +138,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -174,15 +175,25 @@ import com.purpleglass.music.model.SleepTimerOption
 import com.purpleglass.music.model.Song
 import com.purpleglass.music.ui.components.ArtworkImage
 import com.purpleglass.music.ui.components.formatDuration
+import android.os.Build
 import com.purpleglass.music.ui.theme.ExpressiveSurface
+import com.purpleglass.music.ui.theme.InteractiveLiquidGlassButton
+import com.purpleglass.music.ui.theme.InteractiveLiquidGlassPanel
+import com.purpleglass.music.ui.theme.LiquidGlassBackdropState
+import com.purpleglass.music.ui.theme.LiquidGlassSheetOverlay
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
+import com.purpleglass.music.ui.theme.LocalGlassSettings
 import com.purpleglass.music.ui.theme.RubberBandContainer
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.SfProFontFamily
 import com.purpleglass.music.ui.theme.expressiveTouchReactive
 import com.purpleglass.music.ui.theme.frostedGlassSurface
+import com.purpleglass.music.ui.theme.liquidGlassAgslBackdrop
+import com.purpleglass.music.ui.theme.liquidGlassBackdropSource
 import com.purpleglass.music.util.Haptics
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -327,18 +338,18 @@ fun MiniPlayerBar(
 
                             when {
                                 draggingHoriz -> {
-                                    val finalDx = dragX.value
+                                    val finalDx = totalDx.coerceIn(-maxSwipePx, maxSwipePx)
                                     scope.launch {
                                         if (finalDx <= -triggerSwipePx) {
                                             onNextState.value()
-                                            dragX.animateTo(-maxSwipePx * 0.45f, tween(90))
+                                            dragX.animateTo(-maxSwipePx * 0.42f, tween(95, easing = EaseOutCubic))
                                         } else if (finalDx >= triggerSwipePx) {
                                             onPrevState.value()
-                                            dragX.animateTo(maxSwipePx * 0.45f, tween(90))
+                                            dragX.animateTo(maxSwipePx * 0.42f, tween(95, easing = EaseOutCubic))
                                         }
                                         dragX.animateTo(
                                             0f,
-                                            spring(dampingRatio = 0.68f, stiffness = 420f)
+                                            tween(260, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f))
                                         )
                                     }
                                 }
@@ -468,7 +479,7 @@ private fun MiniPlayerRowContent(
         ) {
             if (isBuffering) {
                 CircularProgressIndicator(
-                    color = Color(0xFFD6F5D7),
+                    color = Color.White,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(18.dp)
                 )
@@ -476,7 +487,7 @@ private fun MiniPlayerRowContent(
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = Color(0xFFD6F5D7),
+                    tint = Color.White,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -739,7 +750,9 @@ fun ExpandedMusicPlayerOverlay(
     rootBounds: Rect = Rect.Zero,
     miniBarBounds: Rect = Rect.Zero,
     miniArtBounds: Rect = Rect.Zero,
-    onMorphActiveChanged: (Boolean) -> Unit = {}
+    onMorphActiveChanged: (Boolean) -> Unit = {},
+    playerAuraBackdropState: LiquidGlassBackdropState = remember { LiquidGlassBackdropState() },
+    playerSheetBackdropState: LiquidGlassBackdropState = remember { LiquidGlassBackdropState() }
 ) {
     var showQueueSheet by remember { mutableStateOf(false) }
     var showTimerSheet by remember { mutableStateOf(false) }
@@ -921,35 +934,58 @@ fun ExpandedMusicPlayerOverlay(
                     )
                 }
             }
-            val animParticle1 by animateColorAsState(extractedArtPalette.spotPrimary, tween(650, easing = EaseInOutCubic), label = "part1")
+            val animBassColor by animateColorAsState(extractedArtPalette.spotPrimary, tween(650, easing = EaseInOutCubic), label = "partBass")
+            val targetTrebleColor = remember(extractedArtPalette) {
+                ensureDistinctTrebleColor(
+                    bassColor = extractedArtPalette.spotPrimary,
+                    secondaryCandidate = extractedArtPalette.spotSecondary,
+                    tertiaryCandidate = extractedArtPalette.spotTertiary,
+                    isDark = palette.isDark
+                )
+            }
+            val animTrebleColor by animateColorAsState(targetTrebleColor, tween(650, easing = EaseInOutCubic), label = "partTreble")
+            val animParticle1 = animBassColor
             val animParticle2 by animateColorAsState(extractedArtPalette.spotSecondary, tween(650, easing = EaseInOutCubic), label = "part2")
             val animParticle3 by animateColorAsState(extractedArtPalette.spotTertiary, tween(650, easing = EaseInOutCubic), label = "part3")
 
             val coverParticles = remember {
                 val rng = java.util.Random(4207L)
-                List(72) { i ->
+                // 56 slightly bigger bass particles + 104 finer treble sparkle particles (160 total beside artwork)
+                List(160) { i ->
+                    val isBass = i < 56
                     val side = if (i % 2 == 0) -1f else 1f
                     CoverEdgeParticle(
                         side = side,
-                        yFrac = (rng.nextFloat() * 0.94f) - 0.47f,
+                        yFrac = (rng.nextFloat() * 0.96f) - 0.48f,
                         distanceFrac = rng.nextFloat(),
-                        radiusDp = 0.65f + rng.nextFloat() * 0.72f,
+                        radiusDp = if (isBass) {
+                            0.85f + rng.nextFloat() * 0.45f
+                        } else {
+                            0.42f + rng.nextFloat() * 0.30f
+                        },
                         phaseSeed = rng.nextFloat() * 6.283f,
-                        speedMul = 0.85f + rng.nextFloat() * 0.75f,
-                        colorSlot = i % 3
+                        speedMul = if (isBass) {
+                            0.70f + rng.nextFloat() * 0.55f
+                        } else {
+                            1.15f + rng.nextFloat() * 1.15f
+                        },
+                        isBass = isBass
                     )
                 }
             }
 
-            var particlePhase by remember { mutableFloatStateOf(0f) }
-            var smoothBeatEnergy by remember { mutableFloatStateOf(0f) }
+            var bassPhase by remember { mutableFloatStateOf(0f) }
+            var treblePhase by remember { mutableFloatStateOf(0f) }
             var smoothBassPulse by remember { mutableFloatStateOf(0f) }
+            var smoothTreblePulse by remember { mutableFloatStateOf(0f) }
+            var smoothTrebleEnergy by remember { mutableFloatStateOf(0f) }
             val isPlayingState = rememberUpdatedState(isPlaying)
 
             LaunchedEffect(isOverlayPresent, isPlaying, isLyricsOpen) {
                 if (!isOverlayPresent || !isPlaying || isLyricsOpen) {
-                    smoothBeatEnergy = 0f
                     smoothBassPulse = 0f
+                    smoothTreblePulse = 0f
+                    smoothTrebleEnergy = 0f
                     return@LaunchedEffect
                 }
                 var lastNanos = System.nanoTime()
@@ -957,15 +993,20 @@ fun ExpandedMusicPlayerOverlay(
                     withFrameNanos { now ->
                         val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                         lastNanos = now
-                        // Pause heavy particle math during active expand/collapse morph so morph runs at peak FPS
+                        // Pause particle math during active expand/collapse morph so morph runs at peak FPS
                         if (morphProgress.value > 0.96f) {
                             val analyzer = PurpleGlassApp.instance.beatAnalyzer
-                            val targetEnergy = if (isPlayingState.value) analyzer.liveBeatEnergy else 0f
-                            val targetPulse = if (isPlayingState.value) analyzer.liveBassPulse else 0f
-                            smoothBeatEnergy = smoothBeatEnergy * 0.85f + targetEnergy * 0.15f
-                            smoothBassPulse = smoothBassPulse * 0.78f + targetPulse * 0.22f
-                            val speed = 0.44f + smoothBeatEnergy * 3.15f
-                            particlePhase += dt * speed
+                            val targetBass = if (isPlayingState.value) analyzer.liveBassPulse else 0f
+                            val targetBeat = if (isPlayingState.value) analyzer.liveBeatEnergy else 0f
+                            val targetTreblePulse = if (isPlayingState.value) analyzer.liveTreblePulse else 0f
+                            val targetTrebleEnergy = if (isPlayingState.value) analyzer.liveTrebleEnergy else 0f
+
+                            smoothBassPulse = smoothBassPulse * 0.76f + (targetBass * 0.85f + targetBeat * 0.25f).coerceIn(0f, 1.1f) * 0.24f
+                            smoothTreblePulse = smoothTreblePulse * 0.68f + targetTreblePulse * 0.32f
+                            smoothTrebleEnergy = smoothTrebleEnergy * 0.74f + targetTrebleEnergy * 0.26f
+
+                            bassPhase += dt * (0.42f + smoothBassPulse * 2.55f)
+                            treblePhase += dt * (0.68f + smoothTrebleEnergy * 4.10f)
                         }
                     }
                 }
@@ -981,6 +1022,7 @@ fun ExpandedMusicPlayerOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .liquidGlassBackdropSource(playerSheetBackdropState, palette.background)
                     .drawBehind {
                         val t = morphProgress.value.coerceIn(0f, 1f)
                         if (t > 0.001f && t < 0.999f) {
@@ -1025,46 +1067,6 @@ fun ExpandedMusicPlayerOverlay(
                                 drawRect(color = palette.background)
                             }
 
-                            val particleVis = ((t - 0.85f) / 0.15f).coerceIn(0f, 1f) *
-                                (if (isLyricsOpenState.value) 0f else 1f)
-                            if (particleVis > 0.01f && unscaledEndArt.width > 40f) {
-                                val artCenterY = (unscaledEndArt.top + unscaledEndArt.bottom) * 0.5f
-                                val artH = unscaledEndArt.height
-                                val minOut = 4.dp.toPx()
-                                val maxOut = 32.dp.toPx()
-                                val driftAmpY = 6.5.dp.toPx()
-                                val beatPushPx = smoothBassPulse * 8.5.dp.toPx()
-
-                                coverParticles.forEach { pt ->
-                                    val edgeX = if (pt.side < 0f) unscaledEndArt.left else unscaledEndArt.right
-                                    val swayX = sin(particlePhase * pt.speedMul + pt.phaseSeed) * 4.5.dp.toPx()
-                                    val baseDist = minOut + pt.distanceFrac * (maxOut - minOut) + beatPushPx * (0.4f + pt.distanceFrac * 0.6f)
-                                    val px = edgeX + pt.side * baseDist + swayX
-                                    val py = artCenterY + pt.yFrac * artH +
-                                        cos(particlePhase * pt.speedMul * 0.92f + pt.phaseSeed) * driftAmpY
-
-                                    val dotColor = when (pt.colorSlot) {
-                                        0 -> animParticle1
-                                        1 -> animParticle2
-                                        else -> animParticle3
-                                    }
-                                    val rPx = pt.radiusDp.dp.toPx() * (1f + smoothBassPulse * 0.24f)
-                                    val twinkle = (0.5f + 0.5f * sin(particlePhase * 1.25f + pt.phaseSeed * 1.4f))
-                                    val baseAlpha = (0.28f + twinkle * 0.36f + smoothBeatEnergy * 0.32f).coerceIn(0f, 0.92f) * particleVis
-
-                                    drawCircle(
-                                        color = dotColor.copy(alpha = baseAlpha * 0.20f),
-                                        radius = rPx * 2.1f,
-                                        center = Offset(px, py)
-                                    )
-                                    drawCircle(
-                                        color = dotColor.copy(alpha = baseAlpha),
-                                        radius = rPx,
-                                        center = Offset(px, py)
-                                    )
-                                }
-                            }
-
                             val tailStrokeFade = (t / 0.14f).coerceIn(0f, 1f) * (1f - t)
                             if (t > 0.002f && t < 0.998f) {
                                 drawRoundRect(
@@ -1077,27 +1079,36 @@ fun ExpandedMusicPlayerOverlay(
                             }
                         }
             ) {
-                // Pre-rendered & cached blurred album-art texture + color aura (0ms GPU blur cost!)
+                // Pre-rendered & cached blurred album-art texture + color aura captured for Liquid Glass buttons!
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .liquidGlassBackdropSource(playerAuraBackdropState, palette.background)
                         .graphicsLayer {
                             val t = morphProgress.value.coerceIn(0f, 1f)
                             alpha = ((t - 0.32f) / 0.56f).coerceIn(0f, 1f)
                         }
                         .drawBehind {
-                            val auraAlpha = if (palette.isDark) 0.30f else 0.22f
+                            drawRect(color = palette.background)
+                            val auraAlpha = if (palette.isDark) 0.34f else 0.24f
                             drawRect(
                                 brush = Brush.radialGradient(
                                     colors = listOf(animParticle1.copy(alpha = auraAlpha), Color.Transparent),
-                                    center = Offset(size.width * 0.20f, size.height * 0.26f),
+                                    center = Offset(size.width * 0.20f, size.height * 0.22f),
                                     radius = size.maxDimension * 0.72f
                                 )
                             )
                             drawRect(
                                 brush = Brush.radialGradient(
                                     colors = listOf(animParticle2.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
-                                    center = Offset(size.width * 0.82f, size.height * 0.64f),
+                                    center = Offset(size.width * 0.82f, size.height * 0.26f),
+                                    radius = size.maxDimension * 0.62f
+                                )
+                            )
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(animParticle3.copy(alpha = auraAlpha * 0.72f), Color.Transparent),
+                                    center = Offset(size.width * 0.76f, size.height * 0.72f),
                                     radius = size.maxDimension * 0.68f
                                 )
                             )
@@ -1108,9 +1119,75 @@ fun ExpandedMusicPlayerOverlay(
                             bitmap = bmp,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            alpha = if (palette.isDark) 0.34f else 0.25f,
+                            alpha = if (palette.isDark) 0.38f else 0.28f,
                             modifier = Modifier.fillMaxSize()
                         )
+                    }
+                }
+                // Dual-size Bass & Treble beat particles rendered ON TOP of the aura backdrop (never occluded!)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val t = morphProgress.value.coerceIn(0f, 1f)
+                    val particleVis = ((t - 0.85f) / 0.15f).coerceIn(0f, 1f) *
+                        (if (isLyricsOpenState.value) 0f else 1f)
+                    if (particleVis > 0.01f && unscaledEndArt.width > 40f) {
+                        val artCenterY = (unscaledEndArt.top + unscaledEndArt.bottom) * 0.5f
+                        val artH = unscaledEndArt.height
+                        val minOut = 3.dp.toPx()
+                        val maxOutBass = 28.dp.toPx()
+                        val maxOutTreble = 33.dp.toPx()
+                        val driftBassY = 5.0.dp.toPx()
+                        val driftTrebleY = 3.8.dp.toPx()
+                        val bassPushPx = smoothBassPulse * 10.5.dp.toPx()
+                        val treblePushPx = smoothTreblePulse * 6.5.dp.toPx()
+
+                        coverParticles.forEach { pt ->
+                            val edgeX = if (pt.side < 0f) unscaledEndArt.left else unscaledEndArt.right
+                            if (pt.isBass) {
+                                val swayX = sin(bassPhase * pt.speedMul + pt.phaseSeed) * 4.2.dp.toPx()
+                                val baseDist = minOut + pt.distanceFrac * (maxOutBass - minOut) +
+                                    bassPushPx * (0.35f + pt.distanceFrac * 0.65f)
+                                val px = edgeX + pt.side * baseDist + swayX
+                                val py = artCenterY + pt.yFrac * artH +
+                                    cos(bassPhase * pt.speedMul * 0.86f + pt.phaseSeed) * driftBassY
+                                val rPx = pt.radiusDp.dp.toPx() * (1f + smoothBassPulse * 0.42f)
+                                val twinkle = 0.5f + 0.5f * sin(bassPhase * 1.15f + pt.phaseSeed)
+                                val alpha = (0.34f + twinkle * 0.30f + smoothBassPulse * 0.34f)
+                                    .coerceIn(0f, 0.94f) * particleVis
+
+                                drawCircle(
+                                    color = animBassColor.copy(alpha = alpha * 0.24f),
+                                    radius = rPx * 2.3f,
+                                    center = Offset(px, py)
+                                )
+                                drawCircle(
+                                    color = animBassColor.copy(alpha = alpha),
+                                    radius = rPx,
+                                    center = Offset(px, py)
+                                )
+                            } else {
+                                val flutterX = sin(treblePhase * pt.speedMul + pt.phaseSeed * 1.7f) * 2.8.dp.toPx()
+                                val baseDist = minOut + pt.distanceFrac * (maxOutTreble - minOut) +
+                                    treblePushPx * (0.3f + pt.distanceFrac * 0.7f)
+                                val px = edgeX + pt.side * baseDist + flutterX
+                                val py = artCenterY + pt.yFrac * artH +
+                                    cos(treblePhase * pt.speedMul * 1.08f + pt.phaseSeed) * driftTrebleY
+                                val rPx = pt.radiusDp.dp.toPx() * (1f + smoothTreblePulse * 0.36f)
+                                val sparkle = 0.5f + 0.5f * sin(treblePhase * 2.15f + pt.phaseSeed * 1.9f)
+                                val alpha = (0.24f + sparkle * 0.36f + smoothTrebleEnergy * 0.38f)
+                                    .coerceIn(0f, 0.95f) * particleVis
+
+                                drawCircle(
+                                    color = animTrebleColor.copy(alpha = alpha * 0.20f),
+                                    radius = rPx * 1.9f,
+                                    center = Offset(px, py)
+                                )
+                                drawCircle(
+                                    color = animTrebleColor.copy(alpha = alpha),
+                                    radius = rPx,
+                                    center = Offset(px, py)
+                                )
+                            }
+                        }
                     }
                 }
                 // Pre-warmed mini-bar ghost row anchored to startBarRect, fading smoothly without sudden pop
@@ -1170,21 +1247,16 @@ fun ExpandedMusicPlayerOverlay(
                         Box(
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(
+                            InteractiveLiquidGlassButton(
+                                backdropState = playerAuraBackdropState,
+                                shape = CircleShape,
+                                cornerRadiusCapDp = 24.dp,
+                                onClick = {
+                                    if (isLyricsOpen) onToggleLyrics(false) else onCollapse()
+                                },
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
-                                    .size(42.dp)
-                                    .frostedGlassSurface(
-                                        shape = CircleShape,
-                                        hazeState = null,
-                                        darkAlpha = 0.54f,
-                                        lightAlpha = 0.68f,
-                                        fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
-                                    )
-                                    .expressiveTouchReactive {
-                                        if (isLyricsOpen) onToggleLyrics(false) else onCollapse()
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -1221,24 +1293,15 @@ fun ExpandedMusicPlayerOverlay(
 
                             Row(
                                 modifier = Modifier.align(Alignment.CenterEnd),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .frostedGlassSurface(
-                                            shape = CircleShape,
-                                            hazeState = null,
-                                            darkAlpha = 0.54f,
-                                            lightAlpha = 0.68f,
-                                            fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
-                                        )
-                                        .expressiveTouchReactive {
-                                            Haptics.tick(context, view, strong = false)
-                                            onShareSong(song)
-                                        },
-                                    contentAlignment = Alignment.Center
+                                InteractiveLiquidGlassButton(
+                                    backdropState = playerAuraBackdropState,
+                                    shape = CircleShape,
+                                    cornerRadiusCapDp = 24.dp,
+                                    onClick = { onShareSong(song) },
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Share,
@@ -1248,18 +1311,12 @@ fun ExpandedMusicPlayerOverlay(
                                     )
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .frostedGlassSurface(
-                                            shape = CircleShape,
-                                            hazeState = null,
-                                            darkAlpha = 0.54f,
-                                            lightAlpha = 0.68f,
-                                            fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.58f else 0.72f)
-                                        )
-                                        .expressiveTouchReactive { onAddToPlaylist(song) },
-                                    contentAlignment = Alignment.Center
+                                InteractiveLiquidGlassButton(
+                                    backdropState = playerAuraBackdropState,
+                                    shape = CircleShape,
+                                    cornerRadiusCapDp = 24.dp,
+                                    onClick = { onAddToPlaylist(song) },
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -1301,6 +1358,7 @@ fun ExpandedMusicPlayerOverlay(
                                     onSeek = onSeek,
                                     onRetryLyrics = { onRetryLyrics(song) },
                                     onCloseLyrics = { onToggleLyrics(false) },
+                                    backdropState = playerAuraBackdropState,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else if (isWide) {
@@ -1398,7 +1456,8 @@ fun ExpandedMusicPlayerOverlay(
                                             eqEnabled = eqEnabled,
                                             onOpenOutputPicker = onOpenOutputPicker,
                                             onOpenEqualizer = onOpenEqualizer,
-                                            onOpenOriginalSource = { onOpenOriginalSource(song) }
+                                            onOpenOriginalSource = { onOpenOriginalSource(song) },
+                                            backdropState = playerAuraBackdropState
                                         )
                                     }
                                 }
@@ -1488,7 +1547,8 @@ fun ExpandedMusicPlayerOverlay(
                                         eqEnabled = eqEnabled,
                                         onOpenOutputPicker = onOpenOutputPicker,
                                         onOpenEqualizer = onOpenEqualizer,
-                                        onOpenOriginalSource = { onOpenOriginalSource(song) }
+                                        onOpenOriginalSource = { onOpenOriginalSource(song) },
+                                        backdropState = playerAuraBackdropState
                                     )
                                 }
                             }
@@ -1558,27 +1618,29 @@ fun ExpandedMusicPlayerOverlay(
         }
 
         if (showQueueSheet) {
-                QueueBottomSheet(
-                    queue = queue,
-                    currentIndex = currentIndex,
-                    onDismiss = { showQueueSheet = false },
-                    onSelectIndex = { idx -> onPlayQueueIndex(idx) },
-                    onRemoveIndex = onRemoveFromQueue,
-                    onMoveItem = onMoveQueueItem
-                )
-            }
+            QueueBottomSheet(
+                queue = queue,
+                currentIndex = currentIndex,
+                onDismiss = { showQueueSheet = false },
+                onSelectIndex = { idx -> onPlayQueueIndex(idx) },
+                onRemoveIndex = onRemoveFromQueue,
+                onMoveItem = onMoveQueueItem,
+                backdropOverride = playerSheetBackdropState
+            )
+        }
 
-            if (showTimerSheet) {
-                SleepTimerBottomSheet(
-                    activeOption = sleepTimerOption,
-                    remainingMs = sleepTimerRemainingMs,
-                    onSelect = { opt ->
-                        onSelectSleepTimer(opt)
-                        showTimerSheet = false
-                    },
-                    onDismiss = { showTimerSheet = false }
-                )
-            }
+        if (showTimerSheet) {
+            SleepTimerBottomSheet(
+                activeOption = sleepTimerOption,
+                remainingMs = sleepTimerRemainingMs,
+                onSelect = { opt ->
+                    onSelectSleepTimer(opt)
+                    showTimerSheet = false
+                },
+                onDismiss = { showTimerSheet = false },
+                backdropOverride = playerSheetBackdropState
+            )
+        }
     }
 }
 
@@ -1612,29 +1674,43 @@ private fun SwipeableTrackArtwork(
     val outgoingTilt = remember { Animatable(0f) }
     val outgoingAlpha = remember { Animatable(0f) }
 
+    // Synchronous finger-locked drag state — eliminates async Animatable race/vibration completely
+    var isDragging by remember { mutableStateOf(false) }
+    var rawDragX by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    var transitionJob by remember { mutableStateOf<Job?>(null) }
+
     val currentNext by rememberUpdatedState(onSwipeNext)
     val currentPrev by rememberUpdatedState(onSwipePrevious)
 
     fun runTransition(newSong: Song, dirSign: Float, startOutgoingX: Float, startOutgoingTilt: Float) {
+        settleJob?.cancel()
+        settleJob = null
+        transitionJob?.cancel()
+        isDragging = false
+        rawDragX = 0f
+
         outgoingSong = displayedSong
         displayedSong = newSong
         val w = widthPx.coerceAtLeast(300f)
 
-        scope.launch {
+        transitionJob = scope.launch {
             outgoingX.snapTo(startOutgoingX)
             outgoingTilt.snapTo(startOutgoingTilt)
             outgoingAlpha.snapTo(1f)
 
-            // Incoming starts on the opposite side tilted, then slides in and straightens at center
-            incomingX.snapTo(-dirSign * w * 0.92f)
-            incomingTilt.snapTo(-dirSign * 13f)
-            incomingAlpha.snapTo(0.3f)
+            // Incoming starts on the opposite side tilted, then glides smoothly to center with ease-out (zero wobble)
+            incomingX.snapTo(-dirSign * w * 0.90f)
+            incomingTilt.snapTo(-dirSign * 12f)
+            incomingAlpha.snapTo(0.32f)
+
+            val glideSpec = tween<Float>(durationMillis = 340, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f))
 
             launch {
-                outgoingX.animateTo(dirSign * w * 1.18f, tween(270, easing = EaseInOutCubic))
+                outgoingX.animateTo(dirSign * w * 1.15f, tween(280, easing = EaseInOutCubic))
             }
             launch {
-                outgoingTilt.animateTo(dirSign * 16f, tween(270, easing = EaseInOutCubic))
+                outgoingTilt.animateTo(dirSign * 15f, tween(280, easing = EaseInOutCubic))
             }
             launch {
                 outgoingAlpha.animateTo(0f, tween(240, easing = EaseInOutCubic))
@@ -1645,10 +1721,10 @@ private fun SwipeableTrackArtwork(
                 incomingAlpha.animateTo(1f, tween(240, easing = EaseOutCubic))
             }
             launch {
-                incomingX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 310f))
+                incomingX.animateTo(0f, glideSpec)
             }
             launch {
-                incomingTilt.animateTo(0f, spring(dampingRatio = 0.74f, stiffness = 290f))
+                incomingTilt.animateTo(0f, glideSpec)
             }
         }
     }
@@ -1656,11 +1732,17 @@ private fun SwipeableTrackArtwork(
     LaunchedEffect(song.id) {
         if (song.id != displayedSong.id) {
             val dirSign = if (slideDirection >= 0) -1f else 1f
+            val startX = if (isDragging) rawDragX else incomingX.value
+            val startTilt = if (isDragging) {
+                (rawDragX / widthPx.coerceAtLeast(1f)) * 13f
+            } else {
+                incomingTilt.value
+            }
             runTransition(
                 newSong = song,
                 dirSign = dirSign,
-                startOutgoingX = incomingX.value,
-                startOutgoingTilt = incomingTilt.value
+                startOutgoingX = startX,
+                startOutgoingTilt = startTilt
             )
         }
     }
@@ -1670,55 +1752,68 @@ private fun SwipeableTrackArtwork(
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(displayedSong.id) {
                 detectHorizontalDragGestures(
+                    onDragStart = {
+                        settleJob?.cancel()
+                        settleJob = null
+                        rawDragX = incomingX.value
+                        isDragging = true
+                    },
                     onDragEnd = {
-                        scope.launch {
-                            val dx = incomingX.value
-                            val activeIdAtRelease = displayedSong.id
+                        val releaseX = rawDragX
+                        val releaseTilt = (releaseX / widthPx.coerceAtLeast(1f)) * 13f
+                        val activeIdAtRelease = displayedSong.id
+                        settleJob?.cancel()
+                        settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            incomingX.snapTo(releaseX)
+                            incomingTilt.snapTo(releaseTilt)
+                            isDragging = false
+                            val settleSpec = tween<Float>(
+                                durationMillis = 280,
+                                easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                            )
                             when {
-                                dx <= -swipeThresholdPx -> {
+                                releaseX <= -swipeThresholdPx -> {
                                     currentNext()
-                                    kotlinx.coroutines.delay(220L)
+                                    delay(240L)
                                     if (displayedSong.id == activeIdAtRelease) {
-                                        launch { incomingX.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f)) }
-                                        launch { incomingTilt.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f)) }
+                                        launch { incomingX.animateTo(0f, settleSpec) }
+                                        launch { incomingTilt.animateTo(0f, settleSpec) }
                                     }
                                 }
-                                dx >= swipeThresholdPx -> {
+                                releaseX >= swipeThresholdPx -> {
                                     currentPrev()
-                                    kotlinx.coroutines.delay(220L)
+                                    delay(240L)
                                     if (displayedSong.id == activeIdAtRelease) {
-                                        launch { incomingX.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f)) }
-                                        launch { incomingTilt.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f)) }
+                                        launch { incomingX.animateTo(0f, settleSpec) }
+                                        launch { incomingTilt.animateTo(0f, settleSpec) }
                                     }
                                 }
                                 else -> {
-                                    launch {
-                                        incomingX.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
-                                    }
-                                    launch {
-                                        incomingTilt.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
-                                    }
+                                    launch { incomingX.animateTo(0f, settleSpec) }
+                                    launch { incomingTilt.animateTo(0f, settleSpec) }
                                 }
                             }
                         }
                     },
                     onDragCancel = {
-                        scope.launch {
-                            launch {
-                                incomingX.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
-                            }
-                            launch {
-                                incomingTilt.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 420f))
-                            }
+                        val releaseX = rawDragX
+                        val releaseTilt = (releaseX / widthPx.coerceAtLeast(1f)) * 13f
+                        settleJob?.cancel()
+                        settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            incomingX.snapTo(releaseX)
+                            incomingTilt.snapTo(releaseTilt)
+                            isDragging = false
+                            val settleSpec = tween<Float>(
+                                durationMillis = 260,
+                                easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                            )
+                            launch { incomingX.animateTo(0f, settleSpec) }
+                            launch { incomingTilt.animateTo(0f, settleSpec) }
                         }
                     }
                 ) { change, dragAmount ->
                     change.consume()
-                    scope.launch {
-                        val nextDx = (incomingX.value + dragAmount).coerceIn(-widthPx * 0.9f, widthPx * 0.9f)
-                        incomingX.snapTo(nextDx)
-                        incomingTilt.snapTo((nextDx / widthPx.coerceAtLeast(1f)) * 15f)
-                    }
+                    rawDragX = (rawDragX + dragAmount).coerceIn(-widthPx * 0.92f, widthPx * 0.92f)
                 }
             }
     ) {
@@ -1727,8 +1822,14 @@ private fun SwipeableTrackArtwork(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationX = incomingX.value
-                    rotationZ = incomingTilt.value
+                    val activeX = if (isDragging) rawDragX else incomingX.value
+                    val activeTilt = if (isDragging) {
+                        (rawDragX / widthPx.coerceAtLeast(1f)) * 13f
+                    } else {
+                        incomingTilt.value
+                    }
+                    translationX = activeX
+                    rotationZ = activeTilt
                     alpha = incomingAlpha.value * morphAlphaProvider()
                     scaleX = artScale
                     scaleY = artScale
@@ -1799,9 +1900,11 @@ private fun PlayerControlsBlock(
     eqEnabled: Boolean = false,
     onOpenOutputPicker: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
-    onOpenOriginalSource: () -> Unit = {}
+    onOpenOriginalSource: () -> Unit = {},
+    backdropState: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
+    val glass = LocalGlassSettings.current
     val context = LocalContext.current
     val view = LocalView.current
 
@@ -1890,17 +1993,24 @@ private fun PlayerControlsBlock(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .size(70.dp)
-                    .clip(RoundedCornerShape(25.dp))
-                    .background(palette.evergreenBrand)
-                    .expressiveTouchReactive(onClick = onTogglePlayPause),
-                contentAlignment = Alignment.Center
+            InteractiveLiquidGlassButton(
+                backdropState = backdropState,
+                onClick = onTogglePlayPause,
+                shape = CircleShape,
+                cornerRadiusCapDp = 36.dp,
+                tintColorOverride = if (palette.isDark) Color(0xFF1F1F1F) else Color(0xFFEBEBEB),
+                tintAlphaOverride = glass.tintAlpha.coerceIn(0.18f, 0.72f),
+                glowColorOverride = if (palette.isDark) Color.White else Color(0xFFDADADA),
+                refractionOverride = glass.refraction.coerceIn(0.15f, 1.0f),
+                blurDpOverride = glass.blurDp.dp,
+                borderColorOverride = if (palette.isDark) Color.White.copy(alpha = 0.28f) else Color(0xFF141414).copy(alpha = 0.20f),
+                maxPullDp = 12.dp,
+                pressScaleTarget = 1.11f,
+                modifier = Modifier.size(72.dp)
             ) {
                 if (isBuffering) {
                     CircularProgressIndicator(
-                        color = Color(0xFFD6F5D7),
+                        color = palette.textPrimary,
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(28.dp)
                     )
@@ -1908,7 +2018,7 @@ private fun PlayerControlsBlock(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = Color(0xFFD6F5D7),
+                        tint = palette.textPrimary,
                         modifier = Modifier.size(36.dp)
                     )
                 }
@@ -1935,21 +2045,19 @@ private fun PlayerControlsBlock(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Lyrics + Audio Output Switcher side by side (frosted glass pills)
+        // Lyrics + Audio Output Switcher + Open Source (Interactive Liquid Glass with expand + slide glow!)
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .frostedGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        hazeState = null,
-                        darkAlpha = 0.56f,
-                        lightAlpha = 0.72f,
-                        fallbackColor = palette.secondaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.84f)
-                    )
-                    .expressiveTouchReactive(onClick = onOpenLyrics)
+            InteractiveLiquidGlassButton(
+                backdropState = backdropState,
+                onClick = onOpenLyrics,
+                shape = RoundedCornerShape(22.dp),
+                cornerRadiusCapDp = 22.dp,
+                refractionOverride = maxOf(glass.refraction, 0.72f),
+                maxPullDp = 10.dp,
+                pressScaleTarget = 1.09f
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
@@ -1979,23 +2087,20 @@ private fun PlayerControlsBlock(
             } else {
                 activeOutput?.name ?: "Audio"
             }
-            Box(
-                modifier = Modifier
-                    .frostedGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        hazeState = null,
-                        darkAlpha = 0.62f,
-                        lightAlpha = 0.76f,
-                        fallbackColor = if (isExternal) {
-                            palette.primaryContainer.copy(alpha = if (palette.isDark) 0.82f else 0.88f)
-                        } else {
-                            palette.secondaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.84f)
-                        }
-                    )
-                    .expressiveTouchReactive {
-                        Haptics.tick(context, view, strong = false)
-                        onOpenOutputPicker()
-                    }
+            InteractiveLiquidGlassButton(
+                backdropState = backdropState,
+                onClick = {
+                    Haptics.tick(context, view, strong = false)
+                    onOpenOutputPicker()
+                },
+                shape = RoundedCornerShape(22.dp),
+                cornerRadiusCapDp = 22.dp,
+                tintColorOverride = if (isExternal) palette.primaryContainer else null,
+                tintAlphaOverride = if (isExternal) 0.54f else null,
+                refractionOverride = maxOf(glass.refraction, 0.72f),
+                borderColorOverride = if (isExternal) palette.primary.copy(alpha = 0.36f) else null,
+                maxPullDp = 10.dp,
+                pressScaleTarget = 1.09f
             ) {
                 Row(
                     modifier = Modifier
@@ -2022,19 +2127,17 @@ private fun PlayerControlsBlock(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .frostedGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        hazeState = null,
-                        darkAlpha = 0.56f,
-                        lightAlpha = 0.72f,
-                        fallbackColor = palette.secondaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.84f)
-                    )
-                    .expressiveTouchReactive {
-                        Haptics.tick(context, view, strong = false)
-                        onOpenOriginalSource()
-                    }
+            InteractiveLiquidGlassButton(
+                backdropState = backdropState,
+                onClick = {
+                    Haptics.tick(context, view, strong = false)
+                    onOpenOriginalSource()
+                },
+                shape = RoundedCornerShape(22.dp),
+                cornerRadiusCapDp = 22.dp,
+                refractionOverride = maxOf(glass.refraction, 0.72f),
+                maxPullDp = 10.dp,
+                pressScaleTarget = 1.10f
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -2052,16 +2155,20 @@ private fun PlayerControlsBlock(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .frostedGlassSurface(
-                    shape = RoundedCornerShape(36.dp),
-                    hazeState = null,
-                    darkAlpha = 0.58f,
-                    lightAlpha = 0.74f,
-                    fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.68f else 0.80f)
-                )
+        // Bottom Interactive Liquid Glass Action Dock (Like, Save, Queue, EQ, Timer, Ringtone)
+        // Features live AGSL refraction, press swell/expand, elastic pull, and finger-tracked slide glow!
+        val dockShape = RoundedCornerShape(36.dp)
+        InteractiveLiquidGlassPanel(
+            backdropState = backdropState,
+            shape = dockShape,
+            cornerRadiusCapDp = 36.dp,
+            tintAlphaOverride = (glass.tintAlpha * 1.04f).coerceIn(0.20f, 0.52f),
+            refractionOverride = maxOf(glass.refraction, 0.72f),
+            maxPullDp = 8.dp,
+            pressScaleTarget = 1.032f,
+            stretchFactorX = 0.048f,
+            stretchFactorY = 0.072f,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
@@ -2124,10 +2231,17 @@ private fun LyricsPageContent(
     onSeek: (Long) -> Unit,
     onRetryLyrics: () -> Unit = {},
     onCloseLyrics: () -> Unit,
+    backdropState: LiquidGlassBackdropState? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalEvergreenColors.current
+    val glass = LocalGlassSettings.current
     val listState = rememberLazyListState()
+    val useLyricsAgsl = backdropState != null &&
+        backdropState.isSupported &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val lyricsShape = RoundedCornerShape(26.dp)
+    val lyricsTintBase = if (palette.isDark) Color(0xFF141414) else Color(0xFFEBEBEB)
 
     Column(modifier = modifier) {
         Row(
@@ -2172,12 +2286,34 @@ private fun LyricsPageContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .frostedGlassSurface(
-                    shape = RoundedCornerShape(26.dp),
-                    hazeState = null,
-                    darkAlpha = 0.56f,
-                    lightAlpha = 0.72f,
-                    fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.68f else 0.80f)
+                .clip(lyricsShape)
+                .let { m ->
+                    if (useLyricsAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        m.liquidGlassAgslBackdrop(
+                            backdropState = backdropState!!,
+                            blurDp = (glass.blurDp * 0.90f).coerceIn(8f, 26f).dp,
+                            tintColor = lyricsTintBase,
+                            tintAlpha = (glass.tintAlpha * 1.25f).coerceIn(0.34f, 0.56f),
+                            noiseFactor = glass.noiseFactor,
+                            refraction = (glass.refraction * 0.50f).coerceIn(0.20f, 0.50f),
+                            isDark = palette.isDark,
+                            cornerRadiusCapDp = 26.dp,
+                            blurMultiplier = 0.18f
+                        )
+                    } else {
+                        m.frostedGlassSurface(
+                            shape = lyricsShape,
+                            hazeState = null,
+                            darkAlpha = 0.56f,
+                            lightAlpha = 0.72f,
+                            fallbackColor = palette.surface.copy(alpha = if (palette.isDark) 0.68f else 0.80f)
+                        )
+                    }
+                }
+                .border(
+                    width = 0.85.dp,
+                    color = if (palette.isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF141414).copy(alpha = 0.12f),
+                    shape = lyricsShape
                 )
         ) {
             when {
@@ -2339,7 +2475,6 @@ private fun PlayerActionChip(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueBottomSheet(
     queue: List<Song>,
@@ -2347,7 +2482,8 @@ fun QueueBottomSheet(
     onDismiss: () -> Unit,
     onSelectIndex: (Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
-    onMoveItem: (Int, Int) -> Unit
+    onMoveItem: (Int, Int) -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
@@ -2418,34 +2554,37 @@ fun QueueBottomSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.52f,
+        frostMultiplier = 1.42f,
+        maxHeightDp = 520.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(modifier = Modifier.padding(horizontal = 18.dp)) {
+                Text(
+                    text = "Playback Queue",
+                    color = palette.textPrimary,
+                    fontFamily = SatoshiFontFamily,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${queue.size} tracks • Press & hold any track or drag ≡ to reorder",
+                    color = palette.textSecondary,
+                    fontFamily = SfProFontFamily,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 24.dp)
+                .padding(top = 6.dp, bottom = 18.dp)
         ) {
-            Text(
-                text = "Playback Queue",
-                color = palette.textPrimary,
-                fontFamily = SatoshiFontFamily,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "${queue.size} tracks • Press & hold any track or drag ≡ to reorder",
-                color = palette.textSecondary,
-                fontFamily = SfProFontFamily,
-                fontSize = 12.5.sp
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-
             RubberBandContainer(modifier = Modifier.height(380.dp).nestedScroll(dragNestedScrollBlocker)) {
                 LazyColumn(
                     state = listState,
@@ -2601,9 +2740,9 @@ fun QueueBottomSheet(
                             ExpressiveSurface(
                                 shape = RoundedCornerShape(18.dp),
                                 containerColor = when {
-                                    isDragged -> palette.surfaceHighest
-                                    isCurrent -> palette.primaryContainer
-                                    else -> palette.surface
+                                    isDragged -> palette.surfaceHighest.copy(alpha = 0.86f)
+                                    isCurrent -> palette.primaryContainer.copy(alpha = if (palette.isDark) 0.72f else 0.78f)
+                                    else -> palette.surface.copy(alpha = if (palette.isDark) 0.54f else 0.62f)
                                 },
                                 onClick = if (dragStartIndex == null) ({ onSelectIndex(idx) }) else null,
                                 modifier = Modifier
@@ -2687,31 +2826,29 @@ fun QueueBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SleepTimerBottomSheet(
     activeOption: SleepTimerOption?,
     remainingMs: Long?,
     onSelect: (SleepTimerOption?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.52f,
+        frostMultiplier = 1.42f,
+        maxHeightDp = 500.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2736,6 +2873,14 @@ fun SleepTimerBottomSheet(
                     }
                 }
             }
+        }
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 6.dp, bottom = 22.dp)
+        ) {
 
             if (activeOption != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2765,7 +2910,10 @@ fun SleepTimerBottomSheet(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
-                            .background(if (selected) palette.evergreenBrand else palette.surface)
+                            .background(
+                                if (selected) palette.evergreenBrand
+                                else palette.surface.copy(alpha = if (palette.isDark) 0.54f else 0.62f)
+                            )
                             .border(
                                 width = 1.dp,
                                 color = if (selected) palette.primary else palette.outline,
@@ -2776,7 +2924,7 @@ fun SleepTimerBottomSheet(
                     ) {
                         Text(
                             text = option.label,
-                            color = if (selected) Color(0xFFF0FDF4) else palette.textPrimary,
+                            color = if (selected) palette.onPrimaryContainer else palette.textPrimary,
                             fontFamily = SfProFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp
@@ -2791,7 +2939,11 @@ fun SleepTimerBottomSheet(
                 val selected = mode == activeOption
                 ExpressiveSurface(
                     shape = RoundedCornerShape(18.dp),
-                    containerColor = if (selected) palette.primaryContainer else palette.surface,
+                    containerColor = if (selected) {
+                        palette.primaryContainer.copy(alpha = if (palette.isDark) 0.74f else 0.80f)
+                    } else {
+                        palette.surface.copy(alpha = if (palette.isDark) 0.54f else 0.62f)
+                    },
                     onClick = { onSelect(mode) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2838,7 +2990,6 @@ private fun formatTimerCountdown(ms: Long): String {
     return if (hrs > 0) "%d:%02d:%02d".format(hrs, mins, secs) else "%02d:%02d".format(mins, secs)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MiniPlayerOptionsSheet(
     song: Song,
@@ -2857,26 +3008,27 @@ fun MiniPlayerOptionsSheet(
     onOpenTimer: () -> Unit,
     onOpenRingtone: () -> Unit,
     onShareSong: () -> Unit = {},
-    onOpenOriginalSource: () -> Unit = {}
+    onOpenOriginalSource: () -> Unit = {},
+    backdropOverride: LiquidGlassBackdropState? = null
 ) {
     val palette = LocalEvergreenColors.current
     val context = LocalContext.current
     val view = LocalView.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceLow.copy(alpha = 0.94f),
-        contentColor = palette.textPrimary,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    LiquidGlassSheetOverlay(
+        onDismiss = onDismiss,
+        backdropOverride = backdropOverride,
+        refractionScale = 0.42f,
+        frostMultiplier = 1.54f,
+        maxHeightDp = 560.dp,
+        headerContent = {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 ArtworkImage(url = song.thumbnailUrl, modifier = Modifier.size(54.dp), cornerRadius = 15.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -2899,8 +3051,14 @@ fun MiniPlayerOptionsSheet(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
+        }
+    ) { _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(top = 6.dp, bottom = 20.dp)
+        ) {
 
             val outKind = activeOutput?.kind ?: OutputDeviceKind.PHONE_SPEAKER
             val isExternalOut = outKind != OutputDeviceKind.PHONE_SPEAKER
@@ -3063,10 +3221,45 @@ private fun MiniOptionTile(
 
 private data class CoverEdgeParticle(
     val side: Float,        // -1f left of cover, +1f right of cover
-    val yFrac: Float,       // -0.45..+0.45 along cover height
+    val yFrac: Float,       // -0.48..+0.48 along cover height
     val distanceFrac: Float,// 0..1 normalized offset from cover edge
-    val radiusDp: Float,    // tiny 1.5..2.9 dp dot
+    val radiusDp: Float,    // bass: 0.85..1.30dp, treble: 0.42..0.72dp
     val phaseSeed: Float,
     val speedMul: Float,
-    val colorSlot: Int      // 0..2 mapped to extracted cover colors
+    val isBass: Boolean
 )
+
+/**
+ * Guarantees bass and treble particle groups render in two visually distinct,
+ * album-cover-harmonious colors even when an album cover is monochromatic.
+ */
+private fun ensureDistinctTrebleColor(
+    bassColor: Color,
+    secondaryCandidate: Color,
+    tertiaryCandidate: Color,
+    isDark: Boolean
+): Color {
+    val bassHsv = FloatArray(3)
+    val candHsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(bassColor.toArgb(), bassHsv)
+
+    fun hueDelta(h1: Float, h2: Float): Float {
+        val diff = abs(h1 - h2) % 360f
+        return if (diff > 180f) 360f - diff else diff
+    }
+
+    for (cand in listOf(secondaryCandidate, tertiaryCandidate)) {
+        android.graphics.Color.colorToHSV(cand.toArgb(), candHsv)
+        if (hueDelta(bassHsv[0], candHsv[0]) >= 28f) {
+            candHsv[1] = candHsv[1].coerceIn(0.45f, 0.92f)
+            candHsv[2] = if (isDark) candHsv[2].coerceIn(0.68f, 0.96f) else candHsv[2].coerceIn(0.42f, 0.78f)
+            return Color(android.graphics.Color.HSVToColor(candHsv))
+        }
+    }
+
+    val shifted = FloatArray(3)
+    shifted[0] = (bassHsv[0] + 64f) % 360f
+    shifted[1] = (bassHsv[1] * 0.92f).coerceIn(0.48f, 0.92f)
+    shifted[2] = if (isDark) (bassHsv[2] + 0.14f).coerceIn(0.72f, 0.96f) else (bassHsv[2] - 0.10f).coerceIn(0.38f, 0.74f)
+    return Color(android.graphics.Color.HSVToColor(shifted))
+}

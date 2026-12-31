@@ -30,7 +30,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="NXT Track"
-            android:textColor="#FFF0FDF4"
+            android:textColor="#FFFFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -42,7 +42,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Tap to start listening"
-            android:textColor="#FFB5D8B7"
+            android:textColor="#FFB4B4B4"
             android:textSize="12sp" />
     </LinearLayout>
 

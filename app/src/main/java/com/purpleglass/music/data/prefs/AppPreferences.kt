@@ -27,26 +27,22 @@ class AppPreferences(context: Context) {
     private val _isDarkMode = MutableStateFlow(prefs.getBoolean(KEY_DARK_MODE, true))
     val isDarkMode: StateFlow<Boolean> = _isDarkMode.asStateFlow()
 
-    private val _downloadQuality = MutableStateFlow(
-        runCatching {
-            DownloadQuality.valueOf(prefs.getString(KEY_QUALITY, DownloadQuality.HIGH.name)!!)
-        }.getOrDefault(DownloadQuality.HIGH)
-    )
+    private val _downloadQuality = MutableStateFlow(loadInitialQuality())
     val downloadQuality: StateFlow<DownloadQuality> = _downloadQuality.asStateFlow()
 
-    private val _incognitoMode = MutableStateFlow(prefs.getBoolean(KEY_INCOGNITO, false))
+    private val _incognitoMode = MutableStateFlow(loadInitialIncognito())
     val incognitoMode: StateFlow<Boolean> = _incognitoMode.asStateFlow()
 
-    private val _crossfadeEnabled = MutableStateFlow(prefs.getBoolean(KEY_CROSSFADE, false))
+    private val _crossfadeEnabled = MutableStateFlow(loadInitialCrossfadeEnabled())
     val crossfadeEnabled: StateFlow<Boolean> = _crossfadeEnabled.asStateFlow()
 
-    private val _crossfadeSeconds = MutableStateFlow(prefs.getInt(KEY_CROSSFADE_SECONDS, 3).coerceIn(1, 10))
+    private val _crossfadeSeconds = MutableStateFlow(loadInitialCrossfadeSeconds())
     val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
 
-    private val _backgroundPlayEnabled = MutableStateFlow(prefs.getBoolean(KEY_BACKGROUND_PLAY, true))
+    private val _backgroundPlayEnabled = MutableStateFlow(loadInitialBackgroundPlay())
     val backgroundPlayEnabled: StateFlow<Boolean> = _backgroundPlayEnabled.asStateFlow()
 
-    private val _speakerKillSwitchEnabled = MutableStateFlow(prefs.getBoolean(KEY_SPEAKER_KILL_SWITCH, false))
+    private val _speakerKillSwitchEnabled = MutableStateFlow(loadInitialSpeakerKillSwitch())
     val speakerKillSwitchEnabled: StateFlow<Boolean> = _speakerKillSwitchEnabled.asStateFlow()
 
     private val _preferredLanguages = MutableStateFlow(loadStringList(KEY_PREFERRED_LANGUAGES))
@@ -87,37 +83,80 @@ class AppPreferences(context: Context) {
     private val _glassTintAlpha = MutableStateFlow(loadInitialGlassTint())
     val glassTintAlpha: StateFlow<Float> = _glassTintAlpha.asStateFlow()
 
-    private val _glassNoiseFactor = MutableStateFlow(prefs.getFloat(KEY_GLASS_NOISE, 0.04f).coerceIn(0f, 0.22f))
+    private val _glassNoiseFactor = MutableStateFlow(loadInitialGlassNoise())
     val glassNoiseFactor: StateFlow<Float> = _glassNoiseFactor.asStateFlow()
 
     private val _glassRefraction = MutableStateFlow(loadInitialGlassRefraction())
     val glassRefraction: StateFlow<Float> = _glassRefraction.asStateFlow()
 
-    private fun ensureGlassV26Defaults() {
-        if (!prefs.getBoolean(KEY_GLASS_DEFAULTS_V26, false)) {
+    private fun ensureDefaultsV33() {
+        if (!prefs.getBoolean(KEY_DEFAULTS_V33, false)) {
             prefs.edit()
-                .putFloat(KEY_GLASS_BLUR_DP, 12f)
-                .putFloat(KEY_GLASS_TINT_ALPHA, 0.24f)
-                .putFloat(KEY_GLASS_NOISE, 0.04f)
-                .putFloat(KEY_GLASS_REFRACTION, 0.85f)
-                .putBoolean(KEY_GLASS_DEFAULTS_V26, true)
+                .putFloat(KEY_GLASS_BLUR_DP, DEFAULT_GLASS_BLUR_DP)
+                .putFloat(KEY_GLASS_TINT_ALPHA, DEFAULT_GLASS_TINT_ALPHA)
+                .putFloat(KEY_GLASS_NOISE, DEFAULT_GLASS_NOISE)
+                .putFloat(KEY_GLASS_REFRACTION, DEFAULT_GLASS_REFRACTION)
+                .putBoolean(KEY_BACKGROUND_PLAY, false)
+                .putBoolean(KEY_INCOGNITO, false)
+                .putBoolean(KEY_CROSSFADE, true)
+                .putInt(KEY_CROSSFADE_SECONDS, DEFAULT_CROSSFADE_SECONDS)
+                .putString(KEY_QUALITY, DownloadQuality.HIGH.name)
+                .putBoolean(KEY_SPEAKER_KILL_SWITCH, false)
+                .putBoolean(KEY_DEFAULTS_V33, true)
                 .apply()
         }
     }
 
+    private fun loadInitialQuality(): DownloadQuality {
+        ensureDefaultsV33()
+        return runCatching {
+            DownloadQuality.valueOf(prefs.getString(KEY_QUALITY, DownloadQuality.HIGH.name)!!)
+        }.getOrDefault(DownloadQuality.HIGH)
+    }
+
+    private fun loadInitialIncognito(): Boolean {
+        ensureDefaultsV33()
+        return prefs.getBoolean(KEY_INCOGNITO, false)
+    }
+
+    private fun loadInitialCrossfadeEnabled(): Boolean {
+        ensureDefaultsV33()
+        return prefs.getBoolean(KEY_CROSSFADE, true)
+    }
+
+    private fun loadInitialCrossfadeSeconds(): Int {
+        ensureDefaultsV33()
+        return prefs.getInt(KEY_CROSSFADE_SECONDS, DEFAULT_CROSSFADE_SECONDS).coerceIn(1, 10)
+    }
+
+    private fun loadInitialBackgroundPlay(): Boolean {
+        ensureDefaultsV33()
+        return prefs.getBoolean(KEY_BACKGROUND_PLAY, false)
+    }
+
+    private fun loadInitialSpeakerKillSwitch(): Boolean {
+        ensureDefaultsV33()
+        return prefs.getBoolean(KEY_SPEAKER_KILL_SWITCH, false)
+    }
+
     private fun loadInitialGlassBlur(): Float {
-        ensureGlassV26Defaults()
-        return prefs.getFloat(KEY_GLASS_BLUR_DP, 12f).coerceIn(0f, 44f)
+        ensureDefaultsV33()
+        return prefs.getFloat(KEY_GLASS_BLUR_DP, DEFAULT_GLASS_BLUR_DP).coerceIn(0f, 44f)
     }
 
     private fun loadInitialGlassTint(): Float {
-        ensureGlassV26Defaults()
-        return prefs.getFloat(KEY_GLASS_TINT_ALPHA, 0.24f).coerceIn(0.10f, 0.92f)
+        ensureDefaultsV33()
+        return prefs.getFloat(KEY_GLASS_TINT_ALPHA, DEFAULT_GLASS_TINT_ALPHA).coerceIn(0.10f, 0.92f)
+    }
+
+    private fun loadInitialGlassNoise(): Float {
+        ensureDefaultsV33()
+        return prefs.getFloat(KEY_GLASS_NOISE, DEFAULT_GLASS_NOISE).coerceIn(0f, 0.22f)
     }
 
     private fun loadInitialGlassRefraction(): Float {
-        ensureGlassV26Defaults()
-        return prefs.getFloat(KEY_GLASS_REFRACTION, 0.85f).coerceIn(0f, 1f)
+        ensureDefaultsV33()
+        return prefs.getFloat(KEY_GLASS_REFRACTION, DEFAULT_GLASS_REFRACTION).coerceIn(0f, 1f)
     }
 
     private fun loadEqBands(): List<Int> {
@@ -398,7 +437,12 @@ class AppPreferences(context: Context) {
         private const val KEY_GLASS_TINT_ALPHA = "glass_tint_alpha"
         private const val KEY_GLASS_NOISE = "glass_noise_factor"
         private const val KEY_GLASS_REFRACTION = "glass_refraction"
-        private const val KEY_GLASS_DEFAULTS_V26 = "glass_defaults_v26"
+        private const val KEY_DEFAULTS_V33 = "defaults_v33_applied"
+        const val DEFAULT_GLASS_BLUR_DP = 15f
+        const val DEFAULT_GLASS_TINT_ALPHA = 0.60f
+        const val DEFAULT_GLASS_NOISE = 0.066f // 30% on the 0..0.22 slider
+        const val DEFAULT_GLASS_REFRACTION = 0.40f
+        const val DEFAULT_CROSSFADE_SECONDS = 8
         private const val KEY_FIRST_INSTALL_MS = "first_install_ms"
         private const val KEY_SENTENCE_BAG = "sentence_bag"
         private const val KEY_LAST_SENTENCE_IDX = "last_sentence_idx"

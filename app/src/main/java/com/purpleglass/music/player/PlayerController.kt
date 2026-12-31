@@ -1,13 +1,23 @@
 package com.purpleglass.music.player
 
+import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -16,6 +26,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
@@ -104,11 +115,17 @@ class PlayerController(
     private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
     val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
 
+    private val _isCrossfadePausedByTimer = MutableStateFlow(false)
+    val isCrossfadePausedByTimer: StateFlow<Boolean> = _isCrossfadePausedByTimer.asStateFlow()
+
     private val _errorMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val errorMessages: SharedFlow<String> = _errorMessages.asSharedFlow()
 
     private val _shutdownEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val shutdownEvent: SharedFlow<Unit> = _shutdownEvent.asSharedFlow()
+
+    @Volatile
+    private var forcedShutdownUntilElapsedMs = 0L
 
     private val _speakerKillSwitchBlocked = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val speakerKillSwitchBlocked: SharedFlow<Unit> = _speakerKillSwitchBlocked.asSharedFlow()
@@ -142,6 +159,20 @@ class PlayerController(
     private var lastValidPositionMs: Long = 0L
     private var lastValidSongId: String? = null
     private var idleSinceMs: Long = 0L
+    private var networkCallbackRegistered = false
+    private val connectivityManager by lazy {
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            scope.launch {
+                // Vehicle/mobile signal just returned — immediately resume full-song + next-5 preloading
+                if (_currentSong.value != null && preloadJob?.isActive != true) {
+                    preloadAdjacentTracks()
+                }
+            }
+        }
+    }
 
     init {
         val saved = repository.prefs.loadPlaybackSnapshot()
@@ -159,6 +190,19 @@ class PlayerController(
                 lastValidSongId = cleanQueue[safeIdx].id
                 updateWidget()
             }
+        }
+        registerConnectivityResumeCallback()
+    }
+
+    private fun registerConnectivityResumeCallback() {
+        if (networkCallbackRegistered) return
+        runCatching {
+            val cm = connectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
         }
     }
 
@@ -257,7 +301,10 @@ class PlayerController(
             if (isCrossfading || isUpdatingTimelineProgrammatically || mediaItem == null) return
             when (reason) {
                 Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> {
-                    if (_sleepTimerOption.value == SleepTimerOption.END_OF_TRACK) {
+                    val timer = _sleepTimerOption.value
+                    if (timer == SleepTimerOption.END_OF_TRACK ||
+                        (timer == SleepTimerOption.END_OF_PLAYLIST && _currentIndex.value >= _queue.value.lastIndex)
+                    ) {
                         triggerSleepTimerShutdown()
                     } else {
                         _positionMs.value = 0L
@@ -265,12 +312,17 @@ class PlayerController(
                     return
                 }
                 Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> {
-                    if (_sleepTimerOption.value == SleepTimerOption.END_OF_TRACK) {
+                    val timer = _sleepTimerOption.value
+                    val list = _queue.value
+                    val oldIdx = _currentIndex.value
+                    if (timer == SleepTimerOption.END_OF_TRACK) {
                         triggerSleepTimerShutdown()
                         return
                     }
-                    val list = _queue.value
-                    val oldIdx = _currentIndex.value
+                    if (timer == SleepTimerOption.END_OF_PLAYLIST && oldIdx >= list.lastIndex) {
+                        triggerSleepTimerShutdown()
+                        return
+                    }
                     if (_repeatMode.value == RepeatMode.OFF && !_shuffleEnabled.value && oldIdx == list.lastIndex) {
                         activePlayer?.pause()
                         continueWithTasteRadio()
@@ -837,9 +889,32 @@ class PlayerController(
         }
     }
 
+    private fun isCrossfadeTemporarilyDisabledByTimer(): Boolean {
+        val timer = _sleepTimerOption.value
+        return timer == SleepTimerOption.END_OF_TRACK || timer == SleepTimerOption.END_OF_PLAYLIST
+    }
+
+    fun consumePendingShutdown(): Boolean {
+        val active = forcedShutdownUntilElapsedMs > 0L &&
+            SystemClock.elapsedRealtime() < forcedShutdownUntilElapsedMs
+        forcedShutdownUntilElapsedMs = 0L
+        return active
+    }
+
     fun setSleepTimer(option: SleepTimerOption?) {
         sleepTimerJob?.cancel()
+        forcedShutdownUntilElapsedMs = 0L
         _sleepTimerOption.value = option
+
+        val disablesCrossfade = option == SleepTimerOption.END_OF_TRACK ||
+            option == SleepTimerOption.END_OF_PLAYLIST
+        _isCrossfadePausedByTimer.value = disablesCrossfade
+        if (disablesCrossfade) {
+            // Temporarily disable crossfade without altering the user's saved crossfade setting
+            cancelActiveCrossfade()
+            crossfadeTriggeredForIndex = -1
+        }
+
         if (option == null) {
             _sleepTimerRemainingMs.value = null
             return
@@ -847,14 +922,14 @@ class PlayerController(
 
         val duration = option.durationMs
         if (duration != null) {
-            val totalMs: Long = duration
-            _sleepTimerRemainingMs.value = totalMs
+            val endElapsedMs = SystemClock.elapsedRealtime() + duration
+            _sleepTimerRemainingMs.value = duration
             sleepTimerJob = scope.launch {
-                var remaining: Long = totalMs
-                while (remaining > 0L && isActive) {
-                    delay(1_000L)
-                    remaining = (remaining - 1_000L).coerceAtLeast(0L)
+                while (isActive) {
+                    val remaining = (endElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                     _sleepTimerRemainingMs.value = remaining
+                    if (remaining <= 0L) break
+                    delay(minOf(500L, remaining))
                 }
                 if (isActive) {
                     triggerSleepTimerShutdown()
@@ -880,7 +955,13 @@ class PlayerController(
     }
 
     private fun handleTrackEnded() {
-        if (_sleepTimerOption.value == SleepTimerOption.END_OF_TRACK) {
+        val timer = _sleepTimerOption.value
+        if (timer == SleepTimerOption.END_OF_TRACK) {
+            triggerSleepTimerShutdown()
+            return
+        }
+
+        if (timer == SleepTimerOption.END_OF_PLAYLIST && _currentIndex.value >= _queue.value.lastIndex) {
             triggerSleepTimerShutdown()
             return
         }
@@ -895,7 +976,7 @@ class PlayerController(
         if (nextIdx != null) {
             playFromQueueIndex(nextIdx)
         } else {
-            if (_sleepTimerOption.value == SleepTimerOption.END_OF_PLAYLIST) {
+            if (timer == SleepTimerOption.END_OF_PLAYLIST) {
                 triggerSleepTimerShutdown()
             } else {
                 // Auto-play next track according to user's taste based on current song
@@ -905,6 +986,10 @@ class PlayerController(
     }
 
     private fun continueWithTasteRadio() {
+        if (isCrossfadeTemporarilyDisabledByTimer()) {
+            triggerSleepTimerShutdown()
+            return
+        }
         if (!ensureSpeakerKillSwitchAllowsPlayback(notifyIfBlocked = false)) return
         val current = _currentSong.value ?: return
         radioJob?.cancel()
@@ -954,6 +1039,7 @@ class PlayerController(
     }
 
     private fun ensureUpcomingRadioTracks() {
+        if (isCrossfadeTemporarilyDisabledByTimer()) return
         val current = _currentSong.value ?: return
         if (_repeatMode.value != RepeatMode.OFF || _shuffleEnabled.value) return
         val list = _queue.value
@@ -1245,97 +1331,160 @@ class PlayerController(
     }
 
     /**
-     * Proactively resolves stream URLs and pre-caches initial audio chunks (~768 KB each)
-     * into [PurpleGlassApp.mediaCache] for the actual Next track (including shuffle) and Prev track
-     * so skipping or auto-advancing starts instantaneously.
+     * Full-track smart preloader engineered for spotty mobile/vehicle connections:
+     * 1) Caches 100% of the CURRENT track into [PurpleGlassApp.mediaCache] first (survives dropouts!)
+     * 2) Caches up to the NEXT 5 tracks in exact playback order (honors Shuffle window first)
+     * 3) Caches the PREVIOUS 1 track for instant back-skipping
+     * Automatically resumes whenever connectivity returns via [networkCallback].
      */
     @OptIn(UnstableApi::class)
     private fun preloadAdjacentTracks() {
         val list = _queue.value
         val curIdx = _currentIndex.value
-        if (list.size <= 1 || curIdx !in list.indices) return
+        if (list.isEmpty() || curIdx !in list.indices) return
 
-        val targets = LinkedHashSet<Song>()
-        // Prioritize the exact next item sitting in ExoPlayer's window (critical for shuffle!)
+        val orderedTargets = LinkedHashSet<Song>()
+        // Priority 1: Current playing song (cache 100% so losing signal mid-trip never pauses playback)
+        orderedTargets.add(list[curIdx])
+
+        // Priority 2: Next 5 tracks in queue (starting with ExoPlayer's actual next item for Shuffle)
         val p = activePlayer
+        val nextIdsAdded = HashSet<String>()
         if (p != null) {
             val wIdx = p.currentMediaItemIndex
             if (wIdx + 1 in 0 until p.mediaItemCount) {
                 val nextMediaId = p.getMediaItemAt(wIdx + 1).mediaId
-                list.firstOrNull { it.id == nextMediaId }?.let { if (it.id != list[curIdx].id) targets.add(it) }
+                list.firstOrNull { it.id == nextMediaId }?.let { s ->
+                    if (s.id != list[curIdx].id) {
+                        orderedTargets.add(s)
+                        nextIdsAdded.add(s.id)
+                    }
+                }
             }
         }
-        val offsets = listOf(1, -1, 2)
-        for (off in offsets) {
-            val raw = curIdx + off
+        var addedNext = nextIdsAdded.size
+        var step = 1
+        while (addedNext < 5 && step < list.size) {
+            val raw = curIdx + step
             val wrapped = when {
                 raw in list.indices -> raw
-                list.size > 1 -> ((raw % list.size) + list.size) % list.size
+                _repeatMode.value == RepeatMode.ALL && list.size > 1 -> raw % list.size
                 else -> -1
             }
             if (wrapped in list.indices && wrapped != curIdx) {
-                targets.add(list[wrapped])
+                if (orderedTargets.add(list[wrapped])) addedNext++
+            } else if (wrapped == -1) {
+                break
+            }
+            step++
+        }
+
+        // Priority 3: Previous 1 track for instant skip-back
+        if (list.size > 1) {
+            val prevIdx = if (curIdx > 0) curIdx - 1 else list.lastIndex
+            if (prevIdx in list.indices && prevIdx != curIdx) {
+                orderedTargets.add(list[prevIdx])
             }
         }
-        if (targets.isEmpty()) return
+        if (orderedTargets.isEmpty()) return
 
         preloadJob?.cancel()
         preloadJob = scope.launch(Dispatchers.IO) {
             runCatching {
-                // Keep active track uninterrupted: yield until active stream is ready and buffered ahead
-                delay(1_200L)
+                // Give active stream a brief head start so first-byte playback starts instantly
+                delay(450L)
                 var waitCount = 0
-                while (isActive && waitCount < 8) {
-                    // ExoPlayer MUST only be accessed on the main application thread
-                    val readyAndBuffered = withContext(Dispatchers.Main.immediate) {
+                while (isActive && waitCount < 6) {
+                    val hasHeadStart = withContext(Dispatchers.Main.immediate) {
                         val active = activePlayer
                         active == null ||
-                            (active.playbackState == Player.STATE_READY && active.totalBufferedDuration >= 12_000L) ||
+                            (active.playbackState == Player.STATE_READY && active.totalBufferedDuration >= 3_500L) ||
                             !active.isPlaying
                     }
-                    if (readyAndBuffered) break
+                    if (hasHeadStart) break
                     waitCount++
-                    delay(1_500L)
+                    delay(700L)
                 }
+
                 val app = PurpleGlassApp.instance
-                val preloadTargets = targets.take(3)
-                for (targetSong in preloadTargets) {
+                val preloadList = orderedTargets.toList()
+                for ((idx, targetSong) in preloadList.withIndex()) {
                     if (!isActive) break
+                    // Skip songs already saved permanently in offline vault
+                    if (!targetSong.localPath.isNullOrBlank() && File(targetSong.localPath).exists()) {
+                        continue
+                    }
+
                     val resolved = runCatching {
-                        withTimeoutOrNull(10_000L) {
+                        withTimeoutOrNull(14_000L) {
                             repository.resolvePlaybackSource(targetSong)
                         }
                     }.getOrNull() ?: continue
-                    val sourceUrlOrPath = resolved.sourceUrlOrPath
-                    if (!isActive || !sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
-                        continue
-                    }
-                    val alreadyCached = runCatching {
-                        app.mediaCache.getCachedBytes(resolved.cacheKey, 0L, 256_000L) >= 256_000L
-                    }.getOrDefault(false)
-                    if (alreadyCached) continue
 
-                    val specBuilder = DataSpec.Builder()
-                        .setUri(Uri.parse(sourceUrlOrPath))
-                        .setKey(resolved.cacheKey)
-                        .setPosition(0L)
-                        .setLength(768_000L)
-                    if (resolved.headers.isNotEmpty()) {
-                        specBuilder.setHttpRequestHeaders(resolved.headers)
+                    var sourceUrl = resolved.sourceUrlOrPath
+                    var cacheKey = resolved.cacheKey
+                    var headers = resolved.headers
+                    if (!isActive || !sourceUrl.startsWith("http", ignoreCase = true)) continue
+
+                    // Check if the ENTIRE track is already cached in SimpleCache
+                    val totalLen = runCatching {
+                        ContentMetadata.getContentLength(app.mediaCache.getContentMetadata(cacheKey))
+                    }.getOrDefault(C.LENGTH_UNSET.toLong())
+                    val alreadyFullyCached = if (totalLen > 0L) {
+                        runCatching {
+                            app.mediaCache.getCachedBytes(cacheKey, 0L, totalLen) >= totalLen
+                        }.getOrDefault(false)
+                    } else false
+                    if (alreadyFullyCached) continue
+
+                    suspend fun cacheFullTrack(url: String, key: String, reqHeaders: Map<String, String>): Boolean {
+                        val specBuilder = DataSpec.Builder()
+                            .setUri(Uri.parse(url))
+                            .setKey(key)
+                            .setPosition(0L)
+                            .setLength(C.LENGTH_UNSET.toLong())
+                        if (reqHeaders.isNotEmpty()) {
+                            specBuilder.setHttpRequestHeaders(reqHeaders)
+                        }
+                        val writer = CacheWriter(
+                            app.cacheDataSourceFactory.createDataSourceForDownloading(),
+                            specBuilder.build(),
+                            ByteArray(64 * 1024),
+                            null
+                        )
+                        val job = coroutineContext[Job]
+                        val handle = job?.invokeOnCompletion { writer.cancel() }
+                        return try {
+                            runCatching {
+                                writer.cache()
+                                true
+                            }.getOrDefault(false)
+                        } finally {
+                            handle?.dispose()
+                        }
                     }
-                    val writer = CacheWriter(
-                        app.cacheDataSourceFactory.createDataSourceForDownloading(),
-                        specBuilder.build(),
-                        ByteArray(32 * 1024),
-                        null
-                    )
-                    val job = coroutineContext[Job]
-                    val handle = job?.invokeOnCompletion { writer.cancel() }
-                    try {
-                        runCatching { writer.cache() }
-                    } finally {
-                        handle?.dispose()
+
+                    val cachedOk = cacheFullTrack(sourceUrl, cacheKey, headers)
+                    if (!cachedOk && isActive && idx <= 2) {
+                        // Retry once on fresh stream URL (handles stale/403 URL mid-cache cleanly)
+                        val fresh = runCatching {
+                            withTimeoutOrNull(12_000L) {
+                                repository.resolvePlaybackSource(
+                                    song = targetSong,
+                                    forceRefresh = true,
+                                    preferNewPipeFallback = true
+                                )
+                            }
+                        }.getOrNull()
+                        if (fresh != null && fresh.sourceUrlOrPath.startsWith("http", ignoreCase = true)) {
+                            sourceUrl = fresh.sourceUrlOrPath
+                            cacheKey = fresh.cacheKey
+                            headers = fresh.headers
+                            cacheFullTrack(sourceUrl, cacheKey, headers)
+                        }
                     }
+                    // Tiny breather between tracks so active audio & UI stay silky
+                    if (idx < preloadList.lastIndex) delay(180L)
                 }
             }.onFailure { err ->
                 android.util.Log.w("PlayerController", "Preload skipped: ${err.message}")
@@ -1344,6 +1493,7 @@ class PlayerController(
     }
 
     private fun startCrossfadeIfReady(nextIndex: Int) {
+        if (isCrossfadeTemporarilyDisabledByTimer()) return
         val outgoing = activePlayer ?: return
         val incoming = standbyPlayer ?: return
         val nextSong = _queue.value.getOrNull(nextIndex) ?: return
@@ -1468,19 +1618,69 @@ class PlayerController(
             .build()
     }
 
+    @OptIn(UnstableApi::class)
     private fun triggerSleepTimerShutdown() {
         sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        pendingPlayJob?.cancel()
+        preloadJob?.cancel()
+        radioJob?.cancel()
+        upcomingRadioJob?.cancel()
+        recoveryJob?.cancel()
+        cancelActiveCrossfade()
+
         _sleepTimerOption.value = null
         _sleepTimerRemainingMs.value = null
-
-        cancelActiveCrossfade()
-        activePlayer?.pause()
-        activePlayer?.stop()
+        _isCrossfadePausedByTimer.value = false
+        _isBuffering.value = false
         _isPlaying.value = false
+        pendingAutoPlayAfterAttach = false
+        crossfadeTriggeredForIndex = -1
+        forcedShutdownUntilElapsedMs = SystemClock.elapsedRealtime() + 5_000L
+
+        flushPendingListeningMs()
+        persistPlaybackState()
+
+        runCatching {
+            activePlayer?.apply {
+                playWhenReady = false
+                pause()
+                stop()
+                volume = 1f
+                clearMediaItems()
+            }
+        }
+        runCatching {
+            standbyPlayer?.apply {
+                playWhenReady = false
+                pause()
+                stop()
+                volume = 1f
+                clearMediaItems()
+            }
+        }
+        PurpleGlassApp.instance.beatAnalyzer.resetWhenPaused()
         updateWidget()
 
-        serviceRef?.stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE)
-        serviceRef?.stopSelf()
+        // Cancel media notification & stop foreground service unconditionally (even if minimized/backgrounded)
+        serviceRef?.let { svc ->
+            runCatching {
+                ServiceCompat.stopForeground(svc, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            runCatching { svc.stopSelf() }
+        }
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+        }
+
+        // Force-close & remove all app tasks from Recents even when MainActivity is not in foreground
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.appTasks?.forEach { task ->
+                runCatching { task.finishAndRemoveTask() }
+            }
+        }
         _shutdownEvent.tryEmit(Unit)
     }
 
@@ -1551,15 +1751,15 @@ class PlayerController(
                         persistPlaybackState()
                     }
 
-                    // Dynamic 1s..10s crossfade trigger
+                    // Dynamic 1s..10s crossfade trigger (temporarily suspended ONLY when timer is End of Track / End of Playlist)
                     val fadeMs = (repository.prefs.crossfadeSeconds.value.coerceIn(1, 10)) * 1000L
                     if (
                         repository.prefs.crossfadeEnabled.value &&
+                        !isCrossfadeTemporarilyDisabledByTimer() &&
                         !isCrossfading &&
                         p.isPlaying &&
                         dur > fadeMs + 4_000L &&
                         pos >= dur - (fadeMs + 150L) &&
-                        _sleepTimerOption.value != SleepTimerOption.END_OF_TRACK &&
                         _repeatMode.value != RepeatMode.ONE &&
                         crossfadeTriggeredForIndex != _currentIndex.value
                     ) {

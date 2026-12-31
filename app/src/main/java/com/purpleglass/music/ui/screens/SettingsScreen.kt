@@ -98,7 +98,9 @@ import com.purpleglass.music.ui.MainViewModel
 import com.purpleglass.music.ui.components.ArtworkImage
 import com.purpleglass.music.ui.components.ProfileAvatarButton
 import com.purpleglass.music.ui.theme.ExpressiveSurface
+import com.purpleglass.music.ui.theme.IosLiquidGlassSwitch
 import com.purpleglass.music.ui.theme.LocalEvergreenColors
+import com.purpleglass.music.ui.theme.NxtSpacing
 import com.purpleglass.music.ui.theme.RubberBandContainer
 import com.purpleglass.music.ui.theme.SatoshiFontFamily
 import com.purpleglass.music.ui.theme.ScrollRevealItem
@@ -115,12 +117,12 @@ fun SettingsScreen(
     incognitoMode: Boolean,
     crossfadeEnabled: Boolean,
     crossfadeSeconds: Int,
-    backgroundPlayEnabled: Boolean = true,
+    backgroundPlayEnabled: Boolean = false,
     speakerKillSwitchEnabled: Boolean = false,
-    glassBlurDp: Float = 28f,
-    glassTintAlpha: Float = 0.66f,
-    glassNoiseFactor: Float = 0.06f,
-    glassRefraction: Float = 0.45f,
+    glassBlurDp: Float = 15f,
+    glassTintAlpha: Float = 0.60f,
+    glassNoiseFactor: Float = 0.066f,
+    glassRefraction: Float = 0.40f,
     preferredLanguages: List<String> = emptyList(),
     preferredArtists: List<String> = emptyList(),
     downloadQuality: DownloadQuality,
@@ -168,18 +170,18 @@ fun SettingsScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 600.dp
-        val sidePad = if (isWide) 28.dp else 18.dp
+        val sidePad = if (isWide) 32.dp else NxtSpacing.screenMargin
 
         RubberBandContainer {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = 18.dp,
+                    top = NxtSpacing.phiGap,
                     bottom = bottomPadding,
                     start = sidePad,
                     end = sidePad
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(NxtSpacing.lg)
             ) {
                 item {
                     ScrollRevealItem(itemKey = "set_hdr", staggerIndex = 0) {
@@ -287,22 +289,15 @@ fun SettingsScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 var switchCenter by remember { mutableStateOf(Offset.Zero) }
-                                Switch(
+                                IosLiquidGlassSwitch(
                                     checked = isDarkMode,
                                     onCheckedChange = {
-                                        Haptics.tick(context, view, strong = true)
                                         onToggleDarkMode(it, switchCenter)
                                     },
                                     modifier = Modifier.onGloballyPositioned { coords ->
                                         val bounds = coords.boundsInWindow()
                                         switchCenter = Offset(bounds.center.x, bounds.center.y)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = palette.onPrimary,
-                                        checkedTrackColor = palette.primary,
-                                        uncheckedThumbColor = palette.textSecondary,
-                                        uncheckedTrackColor = palette.surfaceHighest
-                                    )
+                                    }
                                 )
                             }
                         }
@@ -343,11 +338,7 @@ fun SettingsScreen(
                                             fontSize = 15.5.sp
                                         )
                                         Text(
-                                            text = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                                "Real-time AGSL optical refraction active (Android ${android.os.Build.VERSION.RELEASE})"
-                                            } else {
-                                                "Blur fallback active (live bending requires Android 13+)"
-                                            },
+                                            text = "Android 13 required",
                                             color = palette.textSecondary,
                                             fontFamily = SfProFontFamily,
                                             fontSize = 11.5.sp
@@ -587,18 +578,11 @@ fun SettingsScreen(
                                         fontSize = 12.sp
                                     )
                                 }
-                                Switch(
+                                IosLiquidGlassSwitch(
                                     checked = backgroundPlayEnabled,
                                     onCheckedChange = {
-                                        Haptics.tick(context, view, strong = true)
                                         onToggleBackgroundPlay(it)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = palette.onPrimary,
-                                        checkedTrackColor = palette.primary,
-                                        uncheckedThumbColor = palette.textSecondary,
-                                        uncheckedTrackColor = palette.surfaceHighest
-                                    )
+                                    }
                                 )
                             }
                         }
@@ -649,18 +633,11 @@ fun SettingsScreen(
                                         fontSize = 12.sp
                                     )
                                 }
-                                Switch(
+                                IosLiquidGlassSwitch(
                                     checked = incognitoMode,
                                     onCheckedChange = {
-                                        Haptics.tick(context, view, strong = true)
                                         onToggleIncognito(it)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = palette.onPrimary,
-                                        checkedTrackColor = palette.primary,
-                                        uncheckedThumbColor = palette.textSecondary,
-                                        uncheckedTrackColor = palette.surfaceHighest
-                                    )
+                                    }
                                 )
                             }
                         }
@@ -713,18 +690,11 @@ fun SettingsScreen(
                                             fontSize = 12.sp
                                         )
                                     }
-                                    Switch(
+                                    IosLiquidGlassSwitch(
                                         checked = crossfadeEnabled,
                                         onCheckedChange = {
-                                            Haptics.tick(context, view, strong = true)
                                             onToggleCrossfade(it)
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = palette.onPrimary,
-                                            checkedTrackColor = palette.primary,
-                                            uncheckedThumbColor = palette.textSecondary,
-                                            uncheckedTrackColor = palette.surfaceHighest
-                                        )
+                                        }
                                     )
                                 }
 
@@ -996,18 +966,11 @@ fun SettingsScreen(
                                         fontSize = 12.sp
                                     )
                                 }
-                                Switch(
+                                IosLiquidGlassSwitch(
                                     checked = speakerKillSwitchEnabled,
                                     onCheckedChange = {
-                                        Haptics.tick(context, view, strong = true)
                                         onToggleSpeakerKillSwitch(it)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = palette.onPrimary,
-                                        checkedTrackColor = palette.primary,
-                                        uncheckedThumbColor = palette.textSecondary,
-                                        uncheckedTrackColor = palette.surfaceHighest
-                                    )
+                                    }
                                 )
                             }
                         }
@@ -1669,42 +1632,84 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showPrivacyDialog = false },
             containerColor = palette.surfaceLow,
+            shape = RoundedCornerShape(28.dp),
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
             title = {
-                Text("NXT Track Privacy Policy", fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
+                Text(
+                    "Privacy Policy & Open Source",
+                    fontFamily = SatoshiFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp
+                )
             },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "100% Safe, Zero Data Collection",
+                        text = "100% Safe — Zero Personal Data Access",
                         color = palette.textPrimary,
                         fontFamily = SatoshiFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.5.sp
                     )
                     Text(
-                        text = "NXT Track does NOT collect, store, sell, or share any personal information. There are zero accounts, zero analytics SDKs, zero advertising networks, and zero background trackers.",
+                        text = "NXT Track does NOT collect, upload, sell, or share any personal data. There are zero user accounts, zero analytics or telemetry SDKs, zero advertising networks, and zero background trackers. It never asks for or reads your contacts, location, call logs, SMS, photos library (unless you explicitly pick a profile picture), or camera.",
                         fontFamily = SfProFontFamily,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp
                     )
                     Text(
-                        text = "How NXT Track Works",
+                        text = "Your name, liked songs, listening history, playlists, preferences, and downloaded files remain strictly inside your phone's local app-private storage. Turning on Incognito Mode pauses history saving completely, and you can wipe history, downloads, or cache in one tap anytime.",
+                        fontFamily = SfProFontFamily,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp
+                    )
+
+                    Text(
+                        text = "How NXT Track Actually Works",
                         color = palette.textPrimary,
                         fontFamily = SatoshiFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.5.sp
                     )
                     Text(
-                        text = "• Your name, liked songs, playlists, listening history, and offline downloads stay strictly inside your phone's local storage.\n• Music metadata, artist profiles, playlists, and audio streams are fetched directly from YouTube Music on demand.\n• Live chart rankings are fetched directly from public chart endpoints without any user identifier.",
+                        text = "• Stream Discovery: Searches, artist profiles, playlists, and playable audio streams are resolved directly on your device using NewPipeExtractor (v0.27.1) from public YouTube Music endpoints — with no middleman tracking server.\n• Audio Engine & Preloading: Playback runs through AndroidX Media3 ExoPlayer (1.3.1) with a foreground MediaSessionService for lock-screen/notification controls, smart caching via SimpleCache, crossfade transitions, and real-time audio effects.\n• Local Storage & Smart Library: Playlists, liked songs, playback stats, history, and your blacklist live in an on-device Room (2.6.1) SQLite database. MP3 exports and ringtone trims are encoded right on your device using the pure-Java LAME encoder (jump3r 1.0.5).\n• Visual Engine: The monochrome Liquid Glass optics use hardware-accelerated Android AGSL RuntimeShaders (Android 13+ required) with graceful frosted blur fallbacks on older versions. Beat particles react directly to decoded PCM bass and treble energy on-device.",
                         fontFamily = SfProFontFamily,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp
                     )
+
+                    Text(
+                        text = "Permissions Used & Why",
+                        color = palette.textPrimary,
+                        fontFamily = SatoshiFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    )
+                    Text(
+                        text = "• Internet & Network State — Fetch streams, artwork, lyrics, and charts, and auto-resume after signal drops.\n• Foreground Media Service & Wake Lock — Keep music playing smoothly when minimized or with the screen off.\n• Notifications (Android 13+) — Display lock-screen and shade playback controls.\n• Bluetooth Connect — Power the Audio Output switcher and Speaker Kill Switch.\n• Vibrate — Provide subtle silent haptic feedback on toggles, tabs, and sliders.\n• Legacy Storage (Android 9 & below only) — Save exported MP3s and ringtones to Music storage.",
+                        fontFamily = SfProFontFamily,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp
+                    )
+
+                    Text(
+                        text = "Coding Language & Technical Stack",
+                        color = palette.textPrimary,
+                        fontFamily = SatoshiFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    )
+                    Text(
+                        text = "• Language: Kotlin 1.9.22 (JVM 17 bytecode, Coroutines & StateFlow)\n• UI Framework: Jetpack Compose (BOM 2024.05.00), Material 3 & custom AGSL shaders\n• Build System: Android Gradle Plugin 8.2.2, KSP 1.9.22-1.0.17\n• Platform Support: minSdk 26 (Android 8.0) • targetSdk / compileSdk 34 (Android 14)\n• Core Libraries: Media3 1.3.1, Room 2.6.1, OkHttp 4.12.0, Gson 2.10.1, Coil 2.6.0, Haze 0.7.3, NewPipeExtractor v0.27.1, jump3r 1.0.5\n• Fonts: Satoshi & SF Pro",
+                        fontFamily = SfProFontFamily,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp
+                    )
+
                     Text(
                         text = "Why NXT Track Is Free Forever",
                         color = palette.textPrimary,
@@ -1713,11 +1718,12 @@ fun SettingsScreen(
                         fontSize = 14.5.sp
                     )
                     Text(
-                        text = "NXT Track is an open-source passion project built for music lovers. It has no subscriptions, no paywalls, and no ads — free today and free forever.",
+                        text = "NXT Track is an open-source, community-transparent passion project with no proprietary cloud servers to rent, no paid AI API bills, no subscriptions, no paywalls, and no ads. Every feature runs directly on your device so it costs nothing to operate — free today and free forever. Because the source code is public, anyone can inspect exactly how every line works.",
                         fontFamily = SfProFontFamily,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp
                     )
+
                     Text(
                         text = "Build ${BuildConfig.VERSION_CODE} (v${BuildConfig.VERSION_NAME}) • Created with love in India by ESHAN",
                         color = palette.primary,
@@ -1729,7 +1735,7 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showPrivacyDialog = false }) {
-                    Text("Got It", color = palette.primary, fontFamily = SfProFontFamily, fontWeight = FontWeight.Bold)
+                    Text("Got It", color = palette.primary, fontFamily = SatoshiFontFamily, fontWeight = FontWeight.Bold)
                 }
             }
         )
